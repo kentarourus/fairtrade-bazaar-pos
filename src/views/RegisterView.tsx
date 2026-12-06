@@ -20,6 +20,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Undo2,
   Volume2,
   VolumeX,
   Wifi,
@@ -48,6 +49,67 @@ function formatClock(d = new Date()): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+interface CashSuggestion {
+  amount: number;
+  label: string;
+  sub?: string;
+  isExact?: boolean;
+}
+
+/**
+ * Generates realistic one-tap payment suggestions from the current cart total
+ * (e.g. ¥534 -> ちょうど ¥534, ¥550, ¥600, ¥1,000, ¥1,034).
+ */
+function buildSmartCashSuggestions(total: number): CashSuggestion[] {
+  if (total <= 0) return [];
+  const results: CashSuggestion[] = [
+    { amount: total, label: 'ちょうど', sub: `¥${total.toLocaleString()}`, isExact: true },
+  ];
+  const seen = new Set<number>([total]);
+
+  const candidates: Array<{ amount: number; sub?: string }> = [];
+  const ceilTo = (unit: number) => Math.ceil(total / unit) * unit;
+
+  const next50 = ceilTo(50);
+  if (next50 > total && next50 - total < 50) candidates.push({ amount: next50 });
+
+  const next100 = ceilTo(100);
+  if (next100 > total) candidates.push({ amount: next100 });
+
+  const next500 = ceilTo(500);
+  if (next500 > total) candidates.push({ amount: next500 });
+
+  const next1000 = ceilTo(1000);
+  if (next1000 > total) candidates.push({ amount: next1000 });
+
+  // Classic ¥500 change helper (e.g. ¥534 -> ¥1,034 for ¥500 change)
+  if (total >= 500 && total < 5000 && total % 500 !== 0) {
+    const plus500 = total + 500;
+    if (plus500 > next1000 && plus500 < next1000 + 500) {
+      candidates.push({ amount: plus500, sub: '釣¥500' });
+    }
+  }
+
+  for (const bill of [1000, 2000, 5000, 10000]) {
+    if (bill > total) candidates.push({ amount: bill });
+  }
+
+  // Sort ascending and keep the 4 most useful buttons after "ちょうど"
+  candidates.sort((a, b) => a.amount - b.amount);
+  for (const c of candidates) {
+    if (results.length >= 5) break;
+    if (seen.has(c.amount)) continue;
+    seen.add(c.amount);
+    results.push({
+      amount: c.amount,
+      label: `¥${c.amount.toLocaleString()}`,
+      sub: c.sub ?? `釣¥${(c.amount - total).toLocaleString()}`,
+    });
+  }
+
+  return results;
+}
+
 export function RegisterView({
   store,
   initialHostEnabled = false,
@@ -65,6 +127,7 @@ export function RegisterView({
   const [manualInput, setManualInput] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('すべて');
   const [receivedInput, setReceivedInput] = useState<string>('');
+  const [receivedHistory, setReceivedHistory] = useState<string[]>([]);
   const [showNumpad, setShowNumpad] = useState<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
@@ -215,33 +278,58 @@ export function RegisterView({
   const changeAmount = receivedAmount - store.totalAmount;
   const canCheckout = store.cart.length > 0 && receivedAmount >= store.totalAmount;
 
-  const addBill = (delta: number) => {
-    unlockAudio();
+  const smartCashSuggestions = useMemo(
+    () => buildSmartCashSuggestions(store.totalAmount),
+    [store.totalAmount]
+  );
+
+  const updateReceivedWithHistory = (nextVal: string) => {
     setCheckoutError(null);
-    setReceivedInput(String((Number(receivedInput) || 0) + delta));
+    setReceivedHistory((prev) => [...prev.slice(-19), receivedInput]);
+    setReceivedInput(nextVal);
   };
 
-  const setExactAmount = () => {
+  const addBill = (delta: number) => {
+    unlockAudio();
+    const next = (Number(receivedInput) || 0) + delta;
+    updateReceivedWithHistory(String(next));
+  };
+
+  const setSuggestedAmount = (amount: number) => {
+    unlockAudio();
+    updateReceivedWithHistory(String(amount));
+  };
+
+  const undoReceived = () => {
     unlockAudio();
     setCheckoutError(null);
-    setReceivedInput(String(store.totalAmount));
+    setReceivedHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setReceivedInput(last);
+      return prev.slice(0, -1);
+    });
+  };
+
+  const clearReceived = () => {
+    unlockAudio();
+    if (!receivedInput) return;
+    updateReceivedWithHistory('');
   };
 
   const handleNumpad = (key: string) => {
     unlockAudio();
     setCheckoutError(null);
     if (key === 'C') {
-      setReceivedInput('');
+      clearReceived();
       return;
     }
     if (key === 'BS') {
-      setReceivedInput((prev) => prev.slice(0, -1));
+      updateReceivedWithHistory(receivedInput.slice(0, -1));
       return;
     }
-    setReceivedInput((prev) => {
-      const next = (prev === '0' ? '' : prev) + key;
-      return next.slice(0, 7);
-    });
+    const next = ((receivedInput === '0' ? '' : receivedInput) + key).slice(0, 7);
+    updateReceivedWithHistory(next);
   };
 
   const handleCompleteCheckout = async () => {
@@ -251,6 +339,7 @@ export function RegisterView({
     try {
       await store.completeSale(receivedAmount);
       setReceivedInput('');
+      setReceivedHistory([]);
       setShowNumpad(false);
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : '会計処理に失敗しました');
@@ -648,6 +737,7 @@ export function RegisterView({
                     onClick={() => {
                       store.clearCart();
                       setReceivedInput('');
+                      setReceivedHistory([]);
                     }}
                     className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-300 hover:bg-red-600 hover:text-white"
                   >
@@ -666,9 +756,9 @@ export function RegisterView({
           </div>
 
           {/* Receipt-style Line Items Table */}
-          <div className="flex-1 overflow-y-auto border-b border-slate-200 min-h-[150px]">
+          <div className="flex-1 overflow-y-auto border-b border-slate-200 min-h-[110px]">
             {store.cart.length === 0 ? (
-              <div className="flex h-full min-h-[160px] flex-col items-center justify-center p-6 text-center text-slate-400">
+              <div className="flex h-full min-h-[110px] flex-col items-center justify-center p-4 text-center text-slate-400">
                 <ScanBarcode className="h-8 w-8 text-slate-300" />
                 <p className="mt-2 text-sm font-bold text-slate-500">
                   スキャン待機中（カートは空です）
@@ -812,43 +902,111 @@ export function RegisterView({
               </div>
             </div>
 
-            {/* Quick Denomination Keypad (supports 1-yen / 10-yen precision for ¥534 / ¥259 etc.) */}
-            <div className="mt-2 grid grid-cols-5 gap-1.5">
-              <button
-                type="button"
-                disabled={store.totalAmount === 0}
-                onClick={setExactAmount}
-                className="col-span-2 rounded-lg border border-emerald-700 bg-emerald-50 py-2 text-xs font-black text-emerald-900 hover:bg-emerald-100 disabled:opacity-40"
-              >
-                ちょうど
-              </button>
-              {[100, 500, 1000].map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => addBill(v)}
-                  className="tabular-nums rounded-lg border border-slate-300 bg-white py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
-                >
-                  +¥{v.toLocaleString()}
-                </button>
-              ))}
-              {[1, 10, 50, 5000].map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => addBill(v)}
-                  className="tabular-nums rounded-lg border border-slate-300 bg-white py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
-                >
-                  +¥{v.toLocaleString()}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setReceivedInput('')}
-                className="rounded-lg border border-slate-300 bg-slate-200 py-2 text-xs font-bold text-slate-700 hover:bg-slate-300"
-              >
-                クリア
-              </button>
+            {/* 1) One-Tap Smart Payment Suggestions (sets exact received amount) */}
+            {smartCashSuggestions.length > 0 && (
+              <div className="mt-2.5">
+                <div className="mb-1 text-[10px] font-bold tracking-wide text-slate-500">
+                  ワンタップ入力（金額をそのままセット）
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                  {smartCashSuggestions.map((s) => {
+                    const isSelected = receivedAmount === s.amount;
+                    return (
+                      <button
+                        key={s.amount}
+                        type="button"
+                        onClick={() => setSuggestedAmount(s.amount)}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-2 transition active:scale-[0.97] ${
+                          s.isExact
+                            ? isSelected
+                              ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                              : 'border-emerald-600 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
+                            : isSelected
+                            ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                            : 'border-slate-300 bg-white text-slate-900 hover:border-slate-900 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="tabular-nums text-xs font-black leading-tight">
+                          {s.label}
+                        </span>
+                        {s.sub && (
+                          <span
+                            className={`tabular-nums mt-0.5 text-[10px] font-bold leading-none ${
+                              isSelected
+                                ? 'text-emerald-200'
+                                : s.isExact
+                                ? 'text-emerald-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {s.sub}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 2) Intuitive Bill & Coin Addition Pad (add actual cash received) */}
+            <div className="mt-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold tracking-wide text-slate-500">
+                  受け取ったお金を足す（＋加算）
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={receivedHistory.length === 0}
+                    onClick={undoReceived}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    1つ戻す
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!receivedInput}
+                    onClick={clearReceived}
+                    className="rounded-md border border-slate-300 bg-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-300 disabled:opacity-35"
+                  >
+                    クリア
+                  </button>
+                </div>
+              </div>
+
+              {/* Paper Bills Row */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {[1000, 5000, 10000].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => addBill(v)}
+                    className="tabular-nums rounded-lg border-2 border-slate-700 bg-slate-800 py-2.5 text-sm font-black text-white shadow-2xs transition hover:bg-slate-700 active:scale-[0.97]"
+                  >
+                    +¥{v.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+
+              {/* Coins Row (ordered 500 -> 1, responsive 3x2 on mobile, 6x1 on wider screens) */}
+              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                {[500, 100, 50, 10, 5, 1].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => addBill(v)}
+                    className={`tabular-nums rounded-lg border py-2.5 text-xs font-black transition active:scale-[0.97] ${
+                      v >= 100
+                        ? 'border-slate-400 bg-white text-slate-900 hover:border-slate-900 hover:bg-slate-50'
+                        : 'border-slate-300 bg-slate-100 text-slate-800 hover:border-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    +¥{v}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Touch Numpad */}
