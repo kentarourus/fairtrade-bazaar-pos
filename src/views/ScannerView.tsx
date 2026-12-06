@@ -89,6 +89,9 @@ export function ScannerView({
         setTransport(tr);
         setStatusError(err);
       },
+      onWelcome: (info) => {
+        setHostSummary(info);
+      },
       onCustomerState: (state: CustomerDisplayState) => {
         setHostSummary({
           bazaarName: state.bazaarName,

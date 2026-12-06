@@ -171,6 +171,12 @@ export type SyncMessage =
       deviceName: string;
     }
   | {
+      type: 'WELCOME';
+      bazaarName: string;
+      totalAmount: number;
+      totalCount: number;
+    }
+  | {
       type: 'SCAN_BARCODE';
       jan: string;
       requestId: string;

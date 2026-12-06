@@ -10,6 +10,7 @@ const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'ftbpos-';
 const RELAY_BASE = 'https://ntfy.sh';
 const RELAY_PREFIX = 'ftbpos26';
+const RELAY_MAX_UTF8_BYTES = 3500;
 
 export type TransportKind = 'relay' | 'peer' | 'local';
 
@@ -70,57 +71,98 @@ interface WireEnvelope {
   payload: SyncMessage;
 }
 
+interface NtfyEventPayload {
+  id?: string;
+  event?: string;
+  message?: string;
+  attachment?: {
+    url?: string;
+    size?: number;
+  };
+}
+
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function utf8ByteLength(str: string): number {
+  if (utf8Encoder) return utf8Encoder.encode(str).length;
+  return unescape(encodeURIComponent(str)).length;
+}
+
 function makeMsgId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /**
- * Compact CustomerDisplayState for HTTPS relay (under 3.8KB limit).
- * Strips large base64 images (CustomerView hydrates images from local DB or P2P when available).
+ * Compact CustomerDisplayState so it stays well under ntfy.sh's 4096-byte UTF-8 inline cap.
+ * CustomerView hydrates local product photos & idle showcase items automatically.
  */
-function compactStateForRelay(state: CustomerDisplayState): CustomerDisplayState {
+function compactStateForRelay(
+  state: CustomerDisplayState,
+  includeShowcase: boolean
+): CustomerDisplayState {
   const stripImg = <T extends { imageDataUrl?: string }>(obj: T): T => ({
     ...obj,
-    imageDataUrl:
-      obj.imageDataUrl && obj.imageDataUrl.length < 220 ? obj.imageDataUrl : undefined,
+    imageDataUrl: undefined,
   });
 
   return {
     ...state,
-    cart: state.cart.slice(0, 20).map((c) => ({
+    cart: state.cart.slice(0, 15).map((c) => ({
       ...stripImg(c),
-      story: c.story.slice(0, 90),
+      story: '',
+      badges: c.badges.slice(0, 4),
     })),
     spotlightProduct: state.spotlightProduct
       ? {
           ...stripImg(state.spotlightProduct),
-          story: state.spotlightProduct.story.slice(0, 180),
+          story: state.spotlightProduct.story.slice(0, 120),
         }
       : null,
-    showcaseProducts: state.showcaseProducts.slice(0, 6).map((p) => ({
-      ...stripImg(p),
-      story: p.story.slice(0, 110),
-    })),
+    lastCompletedSale: state.lastCompletedSale
+      ? {
+          ...state.lastCompletedSale,
+          items: state.lastCompletedSale.items.slice(0, 12),
+        }
+      : null,
+    showcaseProducts: includeShowcase
+      ? state.showcaseProducts.slice(0, 3).map((p) => ({
+          ...stripImg(p),
+          story: p.story.slice(0, 70),
+        }))
+      : [],
   };
 }
 
 async function publishToRelay(topic: string, envelope: WireEnvelope): Promise<boolean> {
   try {
     let body = JSON.stringify(envelope);
-    // Keep safely under ntfy.sh 4KB message cap
-    if (body.length > 3700 && envelope.payload.type === 'CUSTOMER_STATE') {
-      const ultraCompact: WireEnvelope = {
+
+    // Measure actual UTF-8 byte length (Japanese characters are 3 bytes each!)
+    if (
+      utf8ByteLength(body) > RELAY_MAX_UTF8_BYTES &&
+      envelope.payload.type === 'CUSTOMER_STATE'
+    ) {
+      const medium: WireEnvelope = {
         ...envelope,
         payload: {
           type: 'CUSTOMER_STATE',
-          state: {
-            ...compactStateForRelay(envelope.payload.state),
-            showcaseProducts: [],
-          },
+          state: compactStateForRelay(envelope.payload.state, true),
         },
       };
-      body = JSON.stringify(ultraCompact);
+      body = JSON.stringify(medium);
+
+      if (utf8ByteLength(body) > RELAY_MAX_UTF8_BYTES) {
+        const lean: WireEnvelope = {
+          ...envelope,
+          payload: {
+            type: 'CUSTOMER_STATE',
+            state: compactStateForRelay(envelope.payload.state, false),
+          },
+        };
+        body = JSON.stringify(lean);
+      }
     }
+
     const res = await fetch(`${RELAY_BASE}/${topic}`, {
       method: 'POST',
       headers: {
@@ -134,6 +176,33 @@ async function publishToRelay(topic: string, envelope: WireEnvelope): Promise<bo
   }
 }
 
+/**
+ * Decodes an ntfy event message, automatically fetching attachment.url if a large
+ * payload was promoted by ntfy.sh to an attachment (>4096 UTF-8 bytes).
+ */
+async function decodeNtfyEnvelope(outer: NtfyEventPayload): Promise<WireEnvelope | null> {
+  if (outer.event !== 'message') return null;
+  if (outer.message && outer.message.trim().startsWith('{')) {
+    try {
+      return JSON.parse(outer.message) as WireEnvelope;
+    } catch {
+      // fall through to attachment check
+    }
+  }
+  if (outer.attachment?.url) {
+    try {
+      const res = await fetch(outer.attachment.url);
+      if (res.ok) {
+        const txt = await res.text();
+        return JSON.parse(txt) as WireEnvelope;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function createDeduper() {
   const seen = new Set<string>();
   const queue: string[] = [];
@@ -142,7 +211,7 @@ function createDeduper() {
     if (seen.has(msgId)) return true;
     seen.add(msgId);
     queue.push(msgId);
-    if (queue.length > 250) {
+    if (queue.length > 300) {
       const oldest = queue.shift();
       if (oldest) seen.delete(oldest);
     }
@@ -172,13 +241,6 @@ export interface SyncHostCallbacks {
   getLatestCustomerState: () => CustomerDisplayState;
 }
 
-/**
- * Host controller running on the Main Register.
- * Runs 3 transports simultaneously for 100% reliability on phones, tablets & Chromebooks:
- *  1. HTTPS 443 Real-time Relay (ntfy.sh SSE + POST) — works across 4G/5G & restricted school Wi-Fi
- *  2. WebRTC P2P (PeerJS) — carries full product photos directly when LAN/NAT allows
- *  3. BroadcastChannel — zero-latency same-browser multi-tab testing
- */
 export class PosSyncHost {
   private roomCode: string;
   private callbacks: SyncHostCallbacks;
@@ -210,7 +272,7 @@ export class PosSyncHost {
     if (this.destroyed) return;
     this.callbacks.onStatusChange('starting');
 
-    // 1. Local BroadcastChannel (instant same-browser sync)
+    // 1. Local BroadcastChannel (instant same-browser tabs)
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`ftbpos-room-${this.roomCode}`);
       this.channel.onmessage = (ev: MessageEvent<WireEnvelope>) => {
@@ -220,10 +282,10 @@ export class PosSyncHost {
       };
     }
 
-    // 2. Primary Cross-Device Transport: HTTPS 443 SSE Relay (works on all mobile & school networks!)
+    // 2. Primary Cross-Device Transport: HTTPS 443 SSE Relay
     this.startRelayListener();
 
-    // 3. Secondary P2P Transport: PeerJS WebRTC (optional upgrade for full photo sync)
+    // 3. Secondary P2P Transport: PeerJS WebRTC
     this.startPeerHost();
   }
 
@@ -248,31 +310,29 @@ export class PosSyncHost {
         this.updateCombinedStatus();
       });
 
-      es.onmessage = (ev) => {
+      es.onmessage = async (ev) => {
         if (this.destroyed) return;
         try {
-          const outer = JSON.parse(ev.data) as { event?: string; message?: string };
+          const outer = JSON.parse(ev.data) as NtfyEventPayload;
           if (outer.event === 'open') {
             this.relayReady = true;
             this.updateCombinedStatus();
             return;
           }
-          if (outer.event !== 'message' || !outer.message) return;
-          const env = JSON.parse(outer.message) as WireEnvelope;
+          const env = await decodeNtfyEnvelope(outer);
           if (!env || env.senderId === this.hostInstanceId || env.target !== 'host') return;
           this.handleEnvelope(env, 'relay');
         } catch {
-          // ignore keepalive or malformed frame
+          // ignore keepalive frames
         }
       };
 
       es.onerror = () => {
         if (this.destroyed) return;
-        // EventSource auto-reconnects; only surface warning if peer isn't ready either
         if (!this.relayReady && !this.peerReady) {
           this.callbacks.onStatusChange(
             'starting',
-            'HTTPSリレーへ再接続中...（単独レジ・同一PC別タブはそのまま利用可能）'
+            'HTTPSリレーへ接続中...（自動再接続します）'
           );
         }
       };
@@ -315,13 +375,12 @@ export class PosSyncHost {
       });
 
       peer.on('error', () => {
-        // Silently tolerate PeerJS errors when HTTPS relay is already active!
         if (!this.relayReady && !this.destroyed) {
           this.updateCombinedStatus();
         }
       });
     } catch {
-      // Relay still handles connectivity
+      // Relay handles connectivity
     }
   }
 
@@ -329,15 +388,25 @@ export class PosSyncHost {
     this.connections.set(conn.peer, conn);
 
     conn.on('open', () => {
+      const st = this.callbacks.getLatestCustomerState();
       this.sendViaPeer(conn.peer, {
         msgId: makeMsgId(),
         senderId: this.hostInstanceId,
         target: 'clients',
         targetClientId: conn.peer,
         payload: {
-          type: 'CUSTOMER_STATE',
-          state: this.callbacks.getLatestCustomerState(),
+          type: 'WELCOME',
+          bazaarName: st.bazaarName,
+          totalAmount: st.totalAmount,
+          totalCount: st.totalCount,
         },
+      });
+      this.sendViaPeer(conn.peer, {
+        msgId: makeMsgId(),
+        senderId: this.hostInstanceId,
+        target: 'clients',
+        targetClientId: conn.peer,
+        payload: { type: 'CUSTOMER_STATE', state: st },
       });
     });
 
@@ -381,10 +450,22 @@ export class PosSyncHost {
           transport: transport === 'local' ? 'local' : 'peer',
         });
         this.emitDevices();
+
+        const st = this.callbacks.getLatestCustomerState();
+        // 1) Immediately send tiny (~150B) WELCOME so phone connects in <0.4s reliably!
         this.replyToClient(senderId, transport, {
-          type: 'CUSTOMER_STATE',
-          state: this.callbacks.getLatestCustomerState(),
+          type: 'WELCOME',
+          bazaarName: st.bazaarName,
+          totalAmount: st.totalAmount,
+          totalCount: st.totalCount,
         });
+        // 2) Send full CustomerDisplayState right after for Customer Display screens
+        if (msg.role === 'customer') {
+          this.replyToClient(senderId, transport, {
+            type: 'CUSTOMER_STATE',
+            state: st,
+          });
+        }
         break;
       }
       case 'REQUEST_STATE': {
@@ -436,14 +517,8 @@ export class PosSyncHost {
       return;
     }
 
-    // Send via peer if open, and always send via HTTPS relay as guaranteed delivery
     this.sendViaPeer(clientId, env);
-
-    const relayEnv: WireEnvelope =
-      msg.type === 'CUSTOMER_STATE'
-        ? { ...env, payload: { type: 'CUSTOMER_STATE', state: compactStateForRelay(msg.state) } }
-        : env;
-    publishToRelay(this.h2uTopic, relayEnv);
+    publishToRelay(this.h2uTopic, env);
   }
 
   broadcastCustomerState(state: CustomerDisplayState): void {
@@ -455,10 +530,10 @@ export class PosSyncHost {
       payload: { type: 'CUSTOMER_STATE', state },
     };
 
-    // 1. Local BroadcastChannel (full state incl. images)
+    // 1. Local BroadcastChannel
     this.channel?.postMessage(fullEnv);
 
-    // 2. PeerJS P2P connections (full state incl. images)
+    // 2. PeerJS P2P
     for (const conn of this.connections.values()) {
       if (conn.open) {
         try {
@@ -469,15 +544,9 @@ export class PosSyncHost {
       }
     }
 
-    // 3. HTTPS Relay (compact state for guaranteed cross-network delivery)
+    // 3. HTTPS Relay (UTF-8 byte-safe compact state)
     if (this.relayReady) {
-      const compactEnv: WireEnvelope = {
-        msgId,
-        senderId: this.hostInstanceId,
-        target: 'clients',
-        payload: { type: 'CUSTOMER_STATE', state: compactStateForRelay(state) },
-      };
-      publishToRelay(this.h2uTopic, compactEnv);
+      publishToRelay(this.h2uTopic, fullEnv);
     }
   }
 
@@ -529,15 +598,11 @@ export interface SyncClientCallbacks {
     transport?: TransportKind,
     error?: string
   ) => void;
+  onWelcome?: (info: { bazaarName: string; totalAmount: number; totalCount: number }) => void;
   onCustomerState?: (state: CustomerDisplayState) => void;
   onScanResult?: (feedback: ScanFeedback) => void;
 }
 
-/**
- * Client controller running on Handheld Scanner (Phone) or Customer Display (Chromebook).
- * Connects immediately over HTTPS 443 Relay (works on iPhone/Android 4G/5G & school Wi-Fi)
- * while also supporting BroadcastChannel (same-PC tabs) and PeerJS P2P upgrade.
- */
 export class PosSyncClient {
   private roomCode: string;
   private role: 'scanner' | 'customer';
@@ -553,6 +618,8 @@ export class PosSyncClient {
   private isDuplicate = createDeduper();
   private destroyed = false;
   private helloRetryTimer: number | null = null;
+  private pollFallbackTimer: number | null = null;
+  private lastPolledId = '';
   private helloAttempts = 0;
 
   private get u2hTopic(): string {
@@ -579,7 +646,7 @@ export class PosSyncClient {
     if (this.destroyed) return;
     this.callbacks.onStatusChange('connecting');
 
-    // 1. Local BroadcastChannel (instant same-browser multi-tab sync)
+    // 1. Local BroadcastChannel
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`ftbpos-room-${this.roomCode}`);
       this.channel.onmessage = (ev: MessageEvent<WireEnvelope>) => {
@@ -597,10 +664,10 @@ export class PosSyncClient {
       });
     }
 
-    // 2. Primary Cross-Device Transport: HTTPS 443 Relay (instant & firewall-proof!)
+    // 2. Primary Cross-Device Transport: HTTPS 443 Relay (SSE + short-poll fallback for mobile Safari)
     this.startRelayClient();
 
-    // 3. Optional P2P Upgrade (for high-res product photo transfer on LAN)
+    // 3. Optional P2P Upgrade
     this.startPeerUpgrade();
   }
 
@@ -610,7 +677,10 @@ export class PosSyncClient {
       clearInterval(this.helloRetryTimer);
       this.helloRetryTimer = null;
     }
-    // Prefer 'local' > 'peer' > 'relay' label when multiple paths are open
+    if (this.pollFallbackTimer !== null) {
+      clearInterval(this.pollFallbackTimer);
+      this.pollFallbackTimer = null;
+    }
     if (
       !this.activeTransport ||
       transport === 'local' ||
@@ -622,76 +692,107 @@ export class PosSyncClient {
   }
 
   private startRelayClient(): void {
-    if (this.destroyed || typeof EventSource === 'undefined') return;
-    try {
-      const es = new EventSource(`${RELAY_BASE}/${this.h2uTopic}/sse`);
-      this.relayEventSource = es;
+    if (this.destroyed) return;
 
-      const sendHelloViaRelay = () => {
-        if (this.destroyed || this.activeTransport === 'local') return;
-        this.helloAttempts++;
-        publishToRelay(this.u2hTopic, {
-          msgId: makeMsgId(),
-          senderId: this.clientId,
-          target: 'host',
-          payload: {
-            type: 'HELLO',
-            role: this.role,
-            deviceName: this.deviceName,
-          },
-        });
-        if (this.helloAttempts >= 4 && !this.activeTransport) {
-          this.callbacks.onStatusChange(
-            'connecting',
-            undefined,
-            `ルーム「${this.roomCode}」の親機レジの応答を待っています。親機側で「連携親機（レジ画面）」が開いており、ルームコードが一致しているか確認してください。`
-          );
-        }
-      };
-
-      es.addEventListener('open', () => {
-        if (this.destroyed) return;
-        sendHelloViaRelay();
-        if (this.helloRetryTimer === null) {
-          this.helloRetryTimer = window.setInterval(() => {
-            if (!this.activeTransport && !this.destroyed) {
-              sendHelloViaRelay();
-            }
-          }, 3000);
-        }
+    const sendHelloViaRelay = () => {
+      if (this.destroyed || this.activeTransport === 'local') return;
+      this.helloAttempts++;
+      publishToRelay(this.u2hTopic, {
+        msgId: makeMsgId(),
+        senderId: this.clientId,
+        target: 'host',
+        payload: {
+          type: 'HELLO',
+          role: this.role,
+          deviceName: this.deviceName,
+        },
       });
-
-      es.onmessage = (ev) => {
-        if (this.destroyed) return;
-        try {
-          const outer = JSON.parse(ev.data) as { event?: string; message?: string };
-          if (outer.event === 'open') {
-            sendHelloViaRelay();
-            return;
-          }
-          if (outer.event !== 'message' || !outer.message) return;
-          const env = JSON.parse(outer.message) as WireEnvelope;
-          if (!env || env.senderId === this.clientId || env.target !== 'clients') return;
-          if (env.targetClientId && env.targetClientId !== this.clientId) return;
-
-          this.markConnected('relay');
-          this.handleEnvelope(env);
-        } catch {
-          // ignore non-JSON frame
-        }
-      };
-
-      es.onerror = () => {
-        if (this.destroyed || this.activeTransport) return;
+      if (this.helloAttempts >= 4 && !this.activeTransport) {
         this.callbacks.onStatusChange(
           'connecting',
           undefined,
-          'HTTPSリレーへ接続中...（自動で再接続します）'
+          `ルーム「${this.roomCode}」の親機レジの応答を待っています。親機側で「連携親機（レジ画面）」が開いており、画面右上のルームコードが「${this.roomCode}」と一致しているか確認してください。`
         );
-      };
-    } catch {
-      // fall through
+      }
+    };
+
+    // Start SSE stream
+    if (typeof EventSource !== 'undefined') {
+      try {
+        const es = new EventSource(`${RELAY_BASE}/${this.h2uTopic}/sse`);
+        this.relayEventSource = es;
+
+        es.addEventListener('open', () => {
+          if (this.destroyed) return;
+          sendHelloViaRelay();
+        });
+
+        es.onmessage = async (ev) => {
+          if (this.destroyed) return;
+          try {
+            const outer = JSON.parse(ev.data) as NtfyEventPayload;
+            if (outer.id) this.lastPolledId = outer.id;
+            if (outer.event === 'open') {
+              sendHelloViaRelay();
+              return;
+            }
+            const env = await decodeNtfyEnvelope(outer);
+            if (!env || env.senderId === this.clientId || env.target !== 'clients') return;
+            if (env.targetClientId && env.targetClientId !== this.clientId) return;
+
+            this.markConnected('relay');
+            this.handleEnvelope(env);
+          } catch {
+            // ignore
+          }
+        };
+
+        es.onerror = () => {
+          if (this.destroyed || this.activeTransport) return;
+          this.callbacks.onStatusChange(
+            'connecting',
+            undefined,
+            'HTTPSリレーへ接続中...（自動で再試行しています）'
+          );
+        };
+      } catch {
+        // fall through to HTTP polling fallback
+      }
     }
+
+    // Send initial HELLO right away and retry every 2.5s until connected
+    window.setTimeout(() => {
+      if (!this.destroyed && !this.activeTransport) sendHelloViaRelay();
+    }, 500);
+
+    this.helloRetryTimer = window.setInterval(() => {
+      if (!this.activeTransport && !this.destroyed) {
+        sendHelloViaRelay();
+      }
+    }, 2500);
+
+    // HTTP JSON poll fallback during handshake (handles iOS Safari SSE buffering quirks!)
+    this.pollFallbackTimer = window.setInterval(async () => {
+      if (this.destroyed || this.activeTransport) return;
+      try {
+        const since = this.lastPolledId || '15s';
+        const res = await fetch(`${RELAY_BASE}/${this.h2uTopic}/json?poll=1&since=${since}`);
+        if (!res.ok) return;
+        const text = await res.text();
+        const lines = text.split('\n').filter((l) => l.trim());
+        for (const line of lines) {
+          const outer = JSON.parse(line) as NtfyEventPayload;
+          if (outer.id) this.lastPolledId = outer.id;
+          const env = await decodeNtfyEnvelope(outer);
+          if (!env || env.senderId === this.clientId || env.target !== 'clients') continue;
+          if (env.targetClientId && env.targetClientId !== this.clientId) continue;
+          this.markConnected('relay');
+          this.handleEnvelope(env);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2200);
   }
 
   private startPeerUpgrade(): void {
@@ -738,7 +839,7 @@ export class PosSyncClient {
       });
 
       peer.on('error', () => {
-        // Ignore silent WebRTC failures because HTTPS relay handles mobile & restricted Wi-Fi!
+        // Relay handles mobile/restricted Wi-Fi
       });
     } catch {
       // ignore
@@ -748,7 +849,13 @@ export class PosSyncClient {
   private handleEnvelope(env: WireEnvelope): void {
     if (this.isDuplicate(env.msgId)) return;
     const msg = env.payload;
-    if (msg.type === 'CUSTOMER_STATE') {
+    if (msg.type === 'WELCOME') {
+      this.callbacks.onWelcome?.({
+        bazaarName: msg.bazaarName,
+        totalAmount: msg.totalAmount,
+        totalCount: msg.totalCount,
+      });
+    } else if (msg.type === 'CUSTOMER_STATE') {
       this.callbacks.onCustomerState?.(msg.state);
     } else if (msg.type === 'SCAN_RESULT') {
       this.callbacks.onScanResult?.(msg.feedback);
@@ -788,10 +895,9 @@ export class PosSyncClient {
       try {
         this.conn.send(env);
       } catch {
-        // fallback to relay below
+        // relay below guarantees delivery
       }
     }
-    // Always publish via HTTPS relay as guaranteed delivery (deduped on host by msgId)
     publishToRelay(this.u2hTopic, env);
     return requestId;
   }
@@ -822,6 +928,10 @@ export class PosSyncClient {
     if (this.helloRetryTimer !== null) {
       clearInterval(this.helloRetryTimer);
       this.helloRetryTimer = null;
+    }
+    if (this.pollFallbackTimer !== null) {
+      clearInterval(this.pollFallbackTimer);
+      this.pollFallbackTimer = null;
     }
     if (this.relayEventSource) {
       this.relayEventSource.close();
