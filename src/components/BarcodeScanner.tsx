@@ -1,0 +1,350 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  CameraOff,
+  Flashlight,
+  RefreshCw,
+  ScanBarcode,
+  Sparkles,
+} from 'lucide-react';
+import {
+  initBarcodeEngine,
+  scanVideoFrame,
+  type ScannerEngineKind,
+  type ScanTargetMode,
+} from '../utils/barcode';
+import { unlockAudio } from '../utils/sound';
+
+interface BarcodeScannerProps {
+  mode?: ScanTargetMode;
+  active?: boolean;
+  cooldownMs?: number;
+  onDetected: (code: string) => void;
+  compact?: boolean;
+  flashState?: 'idle' | 'ok' | 'error';
+  overlayMessage?: string;
+}
+
+export function BarcodeScanner({
+  mode = 'jan',
+  active = true,
+  cooldownMs = 1400,
+  onDetected,
+  compact = false,
+  flashState = 'idle',
+  overlayMessage,
+}: BarcodeScannerProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const onDetectedRef = useRef(onDetected);
+  onDetectedRef.current = onDetected;
+
+  const lastScanRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
+
+  const [engineKind, setEngineKind] = useState<ScannerEngineKind | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [restartNonce, setRestartNonce] = useState(0);
+
+  useEffect(() => {
+    if (!active) {
+      setCameraReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    let rafTimer: number | null = null;
+    let scanning = false;
+
+    const stopStream = () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+
+    const start = async () => {
+      setErrorMsg(null);
+      setCameraReady(false);
+      setTorchOn(false);
+      setTorchSupported(false);
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const isInsecure =
+          window.location.protocol !== 'https:' &&
+          window.location.hostname !== 'localhost' &&
+          window.location.hostname !== '127.0.0.1';
+        setErrorMsg(
+          isInsecure
+            ? 'スマホやタブレットでカメラを使うには「https://」でのアクセスが必要です。公開URL（GitHub Pages等）またはHTTPS起動をご利用ください。'
+            : 'このブラウザはカメラAPIに対応していません。ChromeまたはSafariをご利用ください。'
+        );
+        return;
+      }
+
+      try {
+        const kind = await initBarcodeEngine(mode);
+        if (cancelled) return;
+        setEngineKind(kind);
+
+        const videoConstraints: MediaTrackConstraints = selectedDeviceId
+          ? {
+              deviceId: { exact: selectedDeviceId },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            }
+          : {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            };
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraints,
+          audio: false,
+        });
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        streamRef.current = stream;
+
+        // Check torch capability & continuous autofocus
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          try {
+            const caps = track.getCapabilities?.() as
+              | (MediaTrackCapabilities & { torch?: boolean; focusMode?: string[] })
+              | undefined;
+            if (caps?.torch) {
+              setTorchSupported(true);
+            }
+            if (caps?.focusMode?.includes('continuous')) {
+              await track.applyConstraints({
+                advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+              });
+            }
+          } catch {
+            // Optional track capability adjustments
+          }
+        }
+
+        // Refresh camera list after permission is granted
+        try {
+          const all = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = all.filter((d) => d.kind === 'videoinput');
+          if (!cancelled) setDevices(videoInputs);
+        } catch {
+          // ignore
+        }
+
+        const videoEl = videoRef.current;
+        if (!videoEl) return;
+        videoEl.srcObject = stream;
+        await videoEl.play();
+        if (cancelled) return;
+        setCameraReady(true);
+
+        const tick = async () => {
+          if (cancelled) return;
+          if (!scanning && videoRef.current && canvasRef.current) {
+            scanning = true;
+            try {
+              const code = await scanVideoFrame(videoRef.current, canvasRef.current, mode);
+              if (code && !cancelled) {
+                const now = Date.now();
+                const prev = lastScanRef.current;
+                const isSameWithinCooldown =
+                  prev.code === code && now - prev.time < cooldownMs;
+                if (!isSameWithinCooldown) {
+                  lastScanRef.current = { code, time: now };
+                  onDetectedRef.current(code);
+                }
+              }
+            } catch {
+              // ignore single frame error
+            } finally {
+              scanning = false;
+            }
+          }
+          if (!cancelled) {
+            rafTimer = window.setTimeout(tick, kind === 'native' ? 110 : 170);
+          }
+        };
+
+        rafTimer = window.setTimeout(tick, 180);
+      } catch (err) {
+        if (cancelled) return;
+        const e = err as { name?: string; message?: string };
+        if (e?.name === 'NotAllowedError' || e?.name === 'PermissionDeniedError') {
+          setErrorMsg(
+            'カメラの使用が許可されていません。ブラウザのアドレスバーからカメラを許可して「再読み込み」を押してください。'
+          );
+        } else if (e?.name === 'NotFoundError' || e?.name === 'DevicesNotFoundError') {
+          setErrorMsg('カメラが見つかりませんでした。商品一覧ボタンや手入力をご利用ください。');
+        } else {
+          setErrorMsg(`カメラを起動できませんでした（${e?.message || e?.name || 'エラー'}）`);
+        }
+      }
+    };
+
+    start();
+
+    return () => {
+      cancelled = true;
+      if (rafTimer !== null) clearTimeout(rafTimer);
+      stopStream();
+    };
+  }, [active, mode, cooldownMs, selectedDeviceId, restartNonce]);
+
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      // ignore if unsupported
+    }
+  };
+
+  const switchCamera = () => {
+    if (devices.length <= 1) return;
+    const currentIdx = devices.findIndex((d) => d.deviceId === selectedDeviceId);
+    const nextIdx = (currentIdx + 1) % devices.length;
+    setSelectedDeviceId(devices[nextIdx].deviceId);
+  };
+
+  const borderFlashClass =
+    flashState === 'ok'
+      ? 'ring-4 ring-emerald-400'
+      : flashState === 'error'
+      ? 'ring-4 ring-rose-500'
+      : 'ring-1 ring-black/10';
+
+  return (
+    <div
+      onClick={() => unlockAudio()}
+      className={`relative w-full overflow-hidden rounded-2xl bg-[#1A1715] text-white transition-all ${borderFlashClass} ${
+        compact ? 'aspect-[16/10]' : 'aspect-[4/3] sm:aspect-[16/10]'
+      }`}
+    >
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        className="h-full w-full object-cover"
+      />
+      <canvas ref={canvasRef} className="hidden" />
+
+      {/* Scanning reticle overlay */}
+      {cameraReady && (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+          <div
+            className={`relative flex items-center justify-center rounded-xl border-2 transition-colors ${
+              flashState === 'ok'
+                ? 'border-emerald-400 bg-emerald-400/10'
+                : flashState === 'error'
+                ? 'border-rose-400 bg-rose-500/15'
+                : 'border-white/75 bg-black/10'
+            } ${mode === 'jan' ? 'h-28 w-[84%] max-w-sm' : 'h-48 w-48'}`}
+          >
+            {/* Corner brackets */}
+            <span className="absolute -left-1 -top-1 h-5 w-5 rounded-tl-lg border-l-4 border-t-4 border-amber-300" />
+            <span className="absolute -right-1 -top-1 h-5 w-5 rounded-tr-lg border-r-4 border-t-4 border-amber-300" />
+            <span className="absolute -bottom-1 -left-1 h-5 w-5 rounded-bl-lg border-b-4 border-l-4 border-amber-300" />
+            <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-br-lg border-b-4 border-r-4 border-amber-300" />
+
+            {mode === 'jan' && (
+              <div className="animate-scan-line h-0.5 w-[90%] rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]" />
+            )}
+          </div>
+          <p className="mt-2.5 rounded-full bg-black/55 px-3 py-1 text-xs font-medium text-white/95 backdrop-blur-sm">
+            {overlayMessage ??
+              (mode === 'jan'
+                ? '枠内に市販のJANバーコードを横向きに合わせてください'
+                : '親機レジのQRコードを枠内に合わせてください')}
+          </p>
+        </div>
+      )}
+
+      {/* Top status bar */}
+      <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm">
+          <ScanBarcode className="h-3.5 w-3.5 text-amber-300" />
+          <span>{mode === 'jan' ? 'JAN-13 / JAN-8' : 'QRペアリング'}</span>
+          {engineKind && (
+            <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">
+              <Sparkles className="h-2.5 w-2.5 text-emerald-300" />
+              {engineKind === 'native' ? '高速ネイティブ' : 'WASM両OS対応'}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {torchSupported && (
+            <button
+              type="button"
+              onClick={toggleTorch}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium backdrop-blur-sm transition ${
+                torchOn
+                  ? 'bg-amber-400 text-stone-950'
+                  : 'bg-black/55 text-white hover:bg-black/75'
+              }`}
+              title="ライトON/OFF"
+            >
+              <Flashlight className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{torchOn ? 'ライトON' : 'ライト'}</span>
+            </button>
+          )}
+          {devices.length > 1 && (
+            <button
+              type="button"
+              onClick={switchCamera}
+              className="inline-flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition hover:bg-black/75"
+              title="カメラ切替"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">カメラ切替</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Loading / Error overlay */}
+      {!cameraReady && !errorMsg && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#1A1715] p-6 text-center">
+          <Camera className="h-9 w-9 animate-pulse text-amber-300" />
+          <p className="text-sm font-medium text-white/90">カメラと読取エンジンを起動中...</p>
+          <p className="text-xs text-white/60">カメラ許可のダイアログが出たら「許可」を選んでください</p>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#1F1A17] p-5 text-center">
+          <CameraOff className="h-9 w-9 text-rose-400" />
+          <p className="max-w-sm text-sm leading-relaxed text-white/90">{errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => setRestartNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white hover:bg-white/25"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            カメラを再試行
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,2193 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  BarChart3,
+  Calculator,
+  Camera,
+  Check,
+  Cloud,
+  Copy,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  Home,
+  ImagePlus,
+  Layers,
+  Minus,
+  Package,
+  Plus,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Settings,
+  ShoppingCart,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  CashCountDenomination,
+  CashCountRecord,
+  CertificationBadgeId,
+  ImpactTier,
+  Product,
+} from '../types';
+import type { PosStore } from '../hooks/usePosStore';
+import {
+  CERTIFICATION_BADGES,
+  COMPANY_PRESETS,
+  COUNTRY_PRESETS,
+  getCountryPreset,
+  GROUP_PRESETS,
+} from '../data/presets';
+import { BarcodeScanner } from '../components/BarcodeScanner';
+import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
+import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
+import { compressImageFile } from '../utils/image';
+import { formatJanDisplay, isValidJan, makeValidJan13, normalizeJan } from '../utils/jan';
+import {
+  exportBackupJson,
+  exportProductsMasterCsv,
+  exportProductSummaryCsv,
+  exportSalesDetailCsv,
+  formatDateTimeJa,
+  getBusinessDateString,
+  parseBackupJson,
+  parseProductsCsv,
+} from '../utils/csv';
+import { GAS_SCRIPT_SOURCE, pingSpreadsheet } from '../utils/sheets';
+
+export type AdminTab = 'products' | 'inventory' | 'sales' | 'sheets' | 'settings';
+
+interface AdminViewProps {
+  store: PosStore;
+  initialTab?: AdminTab;
+  prefillJan?: string;
+  onClearPrefillJan: () => void;
+  onGoHome: () => void;
+  onGoRegister: () => void;
+  onGoDashboard: () => void;
+}
+
+interface ProductFormState {
+  id: string;
+  jan: string;
+  productCode: string;
+  company: string;
+  group: string;
+  variant: string;
+  name: string;
+  price: string;
+  stock: string;
+  initialStock: string;
+  countryCode: string;
+  countryName: string;
+  region: string;
+  story: string;
+  badges: CertificationBadgeId[];
+  imageDataUrl?: string;
+}
+
+function emptyProductForm(prefillJan = ''): ProductFormState {
+  const defaultCountry = COUNTRY_PRESETS[0];
+  return {
+    id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    jan: normalizeJan(prefillJan),
+    productCode: '',
+    company: COMPANY_PRESETS[0],
+    group: GROUP_PRESETS[0],
+    variant: '',
+    name: '',
+    price: '534',
+    stock: '10',
+    initialStock: '10',
+    countryCode: defaultCountry.code,
+    countryName: defaultCountry.name,
+    region: defaultCountry.region,
+    story: '',
+    badges: ['fairtrade', 'organic'],
+    imageDataUrl: undefined,
+  };
+}
+
+function productToForm(p: Product): ProductFormState {
+  return {
+    id: p.id,
+    jan: p.jan,
+    productCode: p.productCode ?? '',
+    company: p.company || 'その他',
+    group: p.group || 'その他',
+    variant: p.variant || '',
+    name: p.name,
+    price: String(p.price),
+    stock: String(p.stock),
+    initialStock: String(p.initialStock),
+    countryCode: p.countryCode,
+    countryName: p.countryName,
+    region: p.region ?? '',
+    story: p.story,
+    badges: [...p.badges],
+    imageDataUrl: p.imageDataUrl,
+  };
+}
+
+function cloneForNewVariant(p: Product): ProductFormState {
+  return {
+    ...productToForm(p),
+    id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    jan: '',
+    productCode: '',
+    variant: '',
+    name: '',
+    stock: '10',
+    initialStock: '10',
+    imageDataUrl: undefined,
+  };
+}
+
+const DENOMINATIONS: Array<{ key: keyof CashCountDenomination; label: string; value: number }> = [
+  { key: 'coin1', label: '1円玉', value: 1 },
+  { key: 'coin5', label: '5円玉', value: 5 },
+  { key: 'coin10', label: '10円玉', value: 10 },
+  { key: 'coin50', label: '50円玉', value: 50 },
+  { key: 'coin100', label: '100円玉', value: 100 },
+  { key: 'coin500', label: '500円玉', value: 500 },
+  { key: 'bill1000', label: '1,000円札', value: 1000 },
+  { key: 'bill5000', label: '5,000円札', value: 5000 },
+  { key: 'bill10000', label: '10,000円札', value: 10000 },
+];
+
+const EMPTY_COUNTS: CashCountDenomination = {
+  coin1: 0,
+  coin5: 0,
+  coin10: 0,
+  coin50: 0,
+  coin100: 0,
+  coin500: 0,
+  bill1000: 0,
+  bill5000: 0,
+  bill10000: 0,
+};
+
+export function AdminView({
+  store,
+  initialTab = 'products',
+  prefillJan,
+  onClearPrefillJan,
+  onGoHome,
+  onGoRegister,
+  onGoDashboard,
+}: AdminViewProps) {
+  const [tab, setTab] = useState<AdminTab>(prefillJan ? 'products' : initialTab);
+  const [productGroupFilter, setProductGroupFilter] = useState<string>('すべて');
+  const [editingForm, setEditingForm] = useState<ProductFormState | null>(() =>
+    prefillJan ? emptyProductForm(prefillJan) : null
+  );
+  const [isNewProduct, setIsNewProduct] = useState<boolean>(Boolean(prefillJan));
+  const [janScannerOpen, setJanScannerOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Settings & Sheets drafts
+  const [settingsDraft, setSettingsDraft] = useState(store.settings);
+  const [sheetUrlDraft, setSheetUrlDraft] = useState(store.settings.spreadsheet.webAppUrl);
+  const [sheetEnabledDraft, setSheetEnabledDraft] = useState(store.settings.spreadsheet.enabled);
+  const [sheetAutoDraft, setSheetAutoDraft] = useState(store.settings.spreadsheet.autoSyncOnSale);
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetTestMsg, setSheetTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [gasCopied, setGasCopied] = useState(false);
+  const [showGasPreview, setShowGasPreview] = useState(false);
+
+  // Cash Register Close Counter (金種表)
+  const [cashCounts, setCashCounts] = useState<CashCountDenomination>(EMPTY_COUNTS);
+  const [startingFloat, setStartingFloat] = useState<string>('20000');
+  const [cashNote, setCashNote] = useState<string>('');
+  const [cashSending, setCashSending] = useState(false);
+
+  const [showBarcodeSheet, setShowBarcodeSheet] = useState(false);
+
+  const csvFileRef = useRef<HTMLInputElement | null>(null);
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 3000);
+  };
+
+  const openNewForm = (jan = '') => {
+    setFormError(null);
+    setJanScannerOpen(false);
+    setIsNewProduct(true);
+    setEditingForm(emptyProductForm(jan));
+  };
+
+  const openEditForm = (p: Product) => {
+    setFormError(null);
+    setJanScannerOpen(false);
+    setIsNewProduct(false);
+    setEditingForm(productToForm(p));
+  };
+
+  const openDuplicateVariantForm = (p: Product) => {
+    setFormError(null);
+    setJanScannerOpen(false);
+    setIsNewProduct(true);
+    setEditingForm(cloneForNewVariant(p));
+  };
+
+  const closeForm = () => {
+    setEditingForm(null);
+    setJanScannerOpen(false);
+    setFormError(null);
+    if (prefillJan) onClearPrefillJan();
+  };
+
+  const handlePhotoUpload = async (file: File | undefined) => {
+    if (!file || !editingForm) return;
+    try {
+      const compressed = await compressImageFile(file, 480, 0.78);
+      setEditingForm({ ...editingForm, imageDataUrl: compressed });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : '画像の処理に失敗しました');
+    }
+  };
+
+  const handleToggleBadge = (badgeId: CertificationBadgeId) => {
+    if (!editingForm) return;
+    const exists = editingForm.badges.includes(badgeId);
+    setEditingForm({
+      ...editingForm,
+      badges: exists
+        ? editingForm.badges.filter((b) => b !== badgeId)
+        : [...editingForm.badges, badgeId],
+    });
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingForm) return;
+    const cleanJan = normalizeJan(editingForm.jan);
+    const cleanCode = editingForm.productCode.trim();
+    if (!cleanJan && !cleanCode) {
+      setFormError('JANコードまたは商品番号のどちらかを入力してください。');
+      return;
+    }
+
+    const group = editingForm.group.trim() || 'その他';
+    const variant = editingForm.variant.trim();
+    const autoName =
+      editingForm.name.trim() ||
+      (variant ? `${group.replace(/^チョコ・/, '')}（${variant}）` : group);
+
+    const price = Math.max(0, Math.round(Number(editingForm.price) || 0));
+    const stock = Math.max(0, Math.round(Number(editingForm.stock) || 0));
+    const initialStock = isNewProduct
+      ? stock
+      : Math.max(stock, Math.round(Number(editingForm.initialStock) || stock));
+
+    if (cleanJan) {
+      const duplicate = store.products.find(
+        (p) => normalizeJan(p.jan) === cleanJan && p.id !== editingForm.id
+      );
+      if (duplicate) {
+        setFormError(`このJANコードは「${duplicate.name}」で既に登録されています。`);
+        return;
+      }
+    }
+
+    const product: Product = {
+      id: editingForm.id,
+      jan: cleanJan,
+      productCode: cleanCode || undefined,
+      company: editingForm.company.trim() || 'その他',
+      group,
+      variant,
+      name: autoName,
+      price,
+      initialStock,
+      stock,
+      category: group.includes('チョコ') ? 'チョコレート' : group,
+      countryCode: editingForm.countryCode || 'OTHER',
+      countryName: editingForm.countryName.trim() || '世界の生産地',
+      region: editingForm.region.trim(),
+      story:
+        editingForm.story.trim() ||
+        `${editingForm.countryName || '世界'}の生産者さんが丁寧に作ったフェアトレード商品です。`,
+      badges: editingForm.badges,
+      imageDataUrl: editingForm.imageDataUrl,
+      updatedAt: Date.now(),
+    };
+
+    await store.saveProduct(product);
+    showToast(isNewProduct ? `「${product.name}」を登録しました` : `「${product.name}」を更新しました`);
+    closeForm();
+  };
+
+  const handleCsvImport = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const { products, skipped } = parseProductsCsv(text);
+      if (products.length === 0) {
+        showToast('読み込める商品データが見つかりませんでした');
+        return;
+      }
+      const count = await store.importProducts(products, 'merge');
+      showToast(
+        `${count}件の商品をCSVから取り込みました${skipped > 0 ? `（スキップ ${skipped}件）` : ''}`
+      );
+    } catch {
+      showToast('CSVファイルの読み込みに失敗しました');
+    } finally {
+      if (csvFileRef.current) csvFileRef.current.value = '';
+    }
+  };
+
+  const handleBackupImport = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const bundle = parseBackupJson(text);
+      if (
+        !window.confirm(
+          `バックアップ（商品 ${bundle.products.length}件・売上 ${bundle.sales.length}件）を復元します。現在のデータは上書きされます。よろしいですか？`
+        )
+      ) {
+        return;
+      }
+      await store.restoreBackup(bundle);
+      if (bundle.settings) setSettingsDraft(bundle.settings);
+      showToast('バックアップデータを復元しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '復元に失敗しました');
+    } finally {
+      if (backupFileRef.current) backupFileRef.current.value = '';
+    }
+  };
+
+  const productGroups = useMemo(() => {
+    const set = new Set<string>(['すべて']);
+    store.products.forEach((p) => set.add(p.group || 'その他'));
+    return Array.from(set);
+  }, [store.products]);
+
+  const filteredProductList = useMemo(() => {
+    if (productGroupFilter === 'すべて') return store.products;
+    return store.products.filter((p) => (p.group || 'その他') === productGroupFilter);
+  }, [store.products, productGroupFilter]);
+
+  const salesStats = useMemo(() => {
+    const completed = store.sales.filter((s) => s.status === 'completed');
+    const totalRevenue = completed.reduce((sum, s) => sum + s.totalAmount, 0);
+    const totalItemsSold = completed.reduce(
+      (sum, s) => sum + s.items.reduce((a, i) => a + i.quantity, 0),
+      0
+    );
+    const avgBasket = completed.length > 0 ? Math.round(totalRevenue / completed.length) : 0;
+
+    const byProduct = new Map<string, { qty: number; revenue: number }>();
+    for (const sale of completed) {
+      for (const item of sale.items) {
+        const cur = byProduct.get(item.productId) ?? { qty: 0, revenue: 0 };
+        cur.qty += item.quantity;
+        cur.revenue += item.subtotal;
+        byProduct.set(item.productId, cur);
+      }
+    }
+
+    const ranking = store.products
+      .map((p) => {
+        const stat = byProduct.get(p.id) ?? { qty: 0, revenue: 0 };
+        return { product: p, soldQty: stat.qty, revenue: stat.revenue };
+      })
+      .sort((a, b) => b.revenue - a.revenue || b.soldQty - a.soldQty);
+
+    // Group-level rollup (板チョコ合計・フィリング合計・ミニチョコセット合計 etc.)
+    const groupRollupMap = new Map<
+      string,
+      {
+        company: string;
+        group: string;
+        variants: number;
+        initialStock: number;
+        soldQty: number;
+        remaining: number;
+        revenue: number;
+      }
+    >();
+    for (const p of store.products) {
+      const key = `${p.company}||${p.group}`;
+      const stat = byProduct.get(p.id) ?? { qty: 0, revenue: 0 };
+      const cur = groupRollupMap.get(key) ?? {
+        company: p.company || 'その他',
+        group: p.group || 'その他',
+        variants: 0,
+        initialStock: 0,
+        soldQty: 0,
+        remaining: 0,
+        revenue: 0,
+      };
+      cur.variants += 1;
+      cur.initialStock += p.initialStock;
+      cur.soldQty += stat.qty;
+      cur.remaining += p.stock;
+      cur.revenue += stat.revenue;
+      groupRollupMap.set(key, cur);
+    }
+
+    const groupRollup = Array.from(groupRollupMap.values()).sort(
+      (a, b) => b.revenue - a.revenue || a.group.localeCompare(b.group, 'ja')
+    );
+
+    return {
+      completedCount: completed.length,
+      cancelledCount: store.sales.length - completed.length,
+      totalRevenue,
+      totalItemsSold,
+      avgBasket,
+      ranking,
+      groupRollup,
+    };
+  }, [store.products, store.sales]);
+
+  const inventoryStats = useMemo(() => {
+    const totalStock = store.products.reduce((s, p) => s + p.stock, 0);
+    const soldOut = store.products.filter((p) => p.stock <= 0).length;
+    const lowStock = store.products.filter(
+      (p) => p.stock > 0 && p.stock <= store.settings.lowStockThreshold
+    ).length;
+    return { totalStock, soldOut, lowStock };
+  }, [store.products, store.settings.lowStockThreshold]);
+
+  // Cash count calculation
+  const cashCountTotal = useMemo(
+    () => DENOMINATIONS.reduce((sum, d) => sum + (cashCounts[d.key] || 0) * d.value, 0),
+    [cashCounts]
+  );
+  const floatNum = Math.max(0, Math.round(Number(startingFloat) || 0));
+  const netCashIncrease = cashCountTotal - floatNum;
+  const cashDiscrepancy = netCashIncrease - salesStats.totalRevenue;
+
+  const handleSaveSheetConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await store.updateSettings({
+      spreadsheet: {
+        ...store.settings.spreadsheet,
+        enabled: sheetEnabledDraft,
+        webAppUrl: sheetUrlDraft.trim(),
+        autoSyncOnSale: sheetAutoDraft,
+      },
+    });
+    showToast('スプレッドシート連携設定を保存しました');
+  };
+
+  const handleTestSheetConnection = async () => {
+    setSheetBusy(true);
+    setSheetTestMsg(null);
+    const url = sheetUrlDraft.trim();
+    const res = await pingSpreadsheet(url);
+    if (res.ok) {
+      await store.updateSettings({
+        spreadsheet: {
+          ...store.settings.spreadsheet,
+          enabled: true,
+          webAppUrl: url,
+          autoSyncOnSale: sheetAutoDraft,
+          spreadsheetTitle: res.spreadsheetName,
+          lastSyncError: undefined,
+        },
+      });
+      setSheetEnabledDraft(true);
+      setSheetTestMsg({
+        ok: true,
+        text: `接続成功！スプレッドシート「${res.spreadsheetName}」と連携しました。`,
+      });
+    } else {
+      setSheetTestMsg({ ok: false, text: res.error ?? '接続テストに失敗しました。' });
+    }
+    setSheetBusy(false);
+  };
+
+  const handleSendCashCount = async () => {
+    if (!store.settings.spreadsheet.webAppUrl.trim()) {
+      showToast('先に「スプレッドシート連携」タブでURLを設定してください');
+      return;
+    }
+    setCashSending(true);
+    const now = Date.now();
+    const record: CashCountRecord = {
+      id: `cash-${now}`,
+      timestamp: now,
+      businessDate: getBusinessDateString(now),
+      counts: cashCounts,
+      startingFloat: floatNum,
+      countedTotal: cashCountTotal,
+      netCashIncrease,
+      expectedSalesTotal: salesStats.totalRevenue,
+      discrepancy: cashDiscrepancy,
+      note: cashNote.trim(),
+    };
+    const res = await store.sendCashCountToSheet(record);
+    setCashSending(false);
+    if (res.ok) {
+      showToast('現金点検（金種表）をスプレッドシートへ記録しました！');
+    } else {
+      showToast(res.error ?? '送信に失敗しました');
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedTiers: ImpactTier[] = settingsDraft.impactTiers
+      .map((t) => ({
+        minAmount: Math.max(0, Math.round(Number(t.minAmount) || 0)),
+        title: t.title.trim() || '応援ありがとうございます！',
+        message: t.message.trim() || '生産者さんの支えになります。',
+      }))
+      .sort((a, b) => a.minAmount - b.minAmount);
+
+    await store.updateSettings({
+      ...settingsDraft,
+      impactTiers: cleanedTiers,
+    });
+    showToast('バザー設定を保存しました');
+  };
+
+  const copyGasCode = async () => {
+    try {
+      await navigator.clipboard.writeText(GAS_SCRIPT_SOURCE);
+      setGasCopied(true);
+      showToast('Google Apps Script コードをコピーしました');
+      setTimeout(() => setGasCopied(false), 2200);
+    } catch {
+      setShowGasPreview(true);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900">
+      {/* System Top Bar */}
+      <header className="no-print sticky top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
+            >
+              <Home className="h-4 w-4" />
+              メニュー
+            </button>
+            <div className="h-5 w-px bg-slate-700" />
+            <h1 className="text-sm font-black tracking-tight sm:text-base">
+              管理コンソール（種類別マスタ・在庫・シート連携）
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onGoDashboard}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-slate-700"
+            >
+              <Activity className="h-4 w-4" />
+              販売状況モニター
+            </button>
+            <button
+              type="button"
+              onClick={onGoRegister}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-500"
+            >
+              <ShoppingCart className="h-4 w-4" />
+              レジへ
+            </button>
+          </div>
+        </div>
+
+        {/* Sub-Navigation Tabs */}
+        <div className="border-t border-slate-800 bg-white text-slate-700 shadow-2xs">
+          <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4">
+            {(
+              [
+                { id: 'products', label: `商品マスタ (${store.products.length})`, icon: Package },
+                {
+                  id: 'inventory',
+                  label: `在庫管理${inventoryStats.soldOut > 0 ? ` (売切${inventoryStats.soldOut})` : ''}`,
+                  icon: AlertCircle,
+                },
+                {
+                  id: 'sales',
+                  label: `売上・金種表・CSV (¥${salesStats.totalRevenue.toLocaleString()})`,
+                  icon: BarChart3,
+                },
+                {
+                  id: 'sheets',
+                  label: `スプレッドシート連携${
+                    store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl
+                      ? ' ●'
+                      : ''
+                  }`,
+                  icon: FileSpreadsheet,
+                },
+                { id: 'settings', label: '設定・テスト印刷', icon: Settings },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setTab(id);
+                  if (id === 'settings') setSettingsDraft(store.settings);
+                }}
+                className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3.5 py-3 text-xs font-bold transition ${
+                  tab === id
+                    ? 'border-slate-900 text-slate-900'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      {/* Toast */}
+      {toastMsg && (
+        <div className="no-print fixed bottom-5 right-5 z-50 animate-pop-in flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-xl">
+          <Check className="h-4 w-4 text-emerald-400" />
+          {toastMsg}
+        </div>
+      )}
+
+      <main className="mx-auto max-w-6xl p-4 sm:p-6">
+        {/* ================= TAB 1: PRODUCTS ================= */}
+        {tab === 'products' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white p-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openNewForm()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                >
+                  <Plus className="h-4 w-4" />
+                  新規商品登録（JAN読取対応）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => csvFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  CSV一括登録（去年の商品表も対応）
+                </button>
+                <input
+                  ref={csvFileRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => handleCsvImport(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => exportProductsMasterCsv(store.products)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  商品一覧CSV出力
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  await store.loadSampleProducts();
+                  showToast('実物JANコード付きサンプル商品を読み込みました');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-emerald-700" />
+                サンプル商品を追加
+              </button>
+            </div>
+
+            {/* Group Filter Strip */}
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {productGroups.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setProductGroupFilter(g)}
+                  className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    productGroupFilter === g
+                      ? 'bg-slate-900 text-white'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+
+            {filteredProductList.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+                <Package className="mx-auto h-10 w-10 text-slate-300" />
+                <p className="mt-2 text-sm font-bold text-slate-600">商品がありません</p>
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredProductList.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white"
+                  >
+                    <div className="relative h-28 border-b border-slate-200 bg-slate-100">
+                      {p.imageDataUrl ? (
+                        <img
+                          src={p.imageDataUrl}
+                          alt={p.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-xs font-bold text-slate-400">
+                          NO IMAGE
+                        </div>
+                      )}
+                      <div className="absolute left-2 top-2 flex gap-1">
+                        <span className="rounded bg-slate-900/85 px-2 py-0.5 text-[10px] font-bold text-white">
+                          {p.company}
+                        </span>
+                        <span className="rounded bg-white/90 px-2 py-0.5 text-[10px] font-bold text-slate-800">
+                          {p.group}
+                        </span>
+                      </div>
+                      <div className="absolute right-2 top-2">
+                        {p.stock <= 0 ? (
+                          <span className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-black text-white">
+                            売切 (0)
+                          </span>
+                        ) : (
+                          <span className="tabular-nums rounded bg-slate-900/85 px-2 py-0.5 text-[11px] font-bold text-white">
+                            在庫 {p.stock}/{p.initialStock}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-1 flex-col justify-between p-4">
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                          <span className="font-mono">
+                            {p.productCode ? `#${p.productCode} ` : ''}
+                            {p.jan ? formatJanDisplay(p.jan) : 'JAN未設定'}
+                          </span>
+                        </div>
+                        <h3 className="mt-1 text-sm font-black text-slate-900 sm:text-base">
+                          {p.name}
+                        </h3>
+                        {p.variant && (
+                          <div className="mt-0.5 text-xs font-bold text-emerald-700">
+                            種類：{p.variant}
+                          </div>
+                        )}
+                        <div className="mt-2 flex items-center justify-between">
+                          <CountryTag
+                            countryCode={p.countryCode}
+                            countryName={p.countryName}
+                            size="xs"
+                          />
+                          <span className="tabular-nums text-lg font-black text-slate-900">
+                            ¥{p.price.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="mt-2">
+                          <CertificationBadgeList badges={p.badges} compact />
+                        </div>
+                      </div>
+
+                      <div className="mt-4 flex gap-1.5 border-t border-slate-100 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => openEditForm(p)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          編集
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDuplicateVariantForm(p)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-600 bg-emerald-50 px-2.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                          title="同じグループ・単価で別の種類（フレーバー・柄）を連続登録"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          別種類を追加
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (window.confirm(`「${p.name}」を削除しますか？`)) {
+                              await store.deleteProduct(p.id);
+                              showToast(`「${p.name}」を削除しました`);
+                            }
+                          }}
+                          className="inline-flex items-center justify-center rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+                          aria-label="削除"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 2: INVENTORY ================= */}
+        {tab === 'inventory' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-300 bg-white p-4">
+                <div className="text-xs font-bold text-slate-500">総残在庫数</div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-slate-900">
+                  {inventoryStats.totalStock}個
+                </div>
+              </div>
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+                <div className="text-xs font-bold text-amber-900">
+                  残りわずか（{store.settings.lowStockThreshold}個以下）
+                </div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-amber-900">
+                  {inventoryStats.lowStock}品
+                </div>
+              </div>
+              <div className="rounded-xl border border-red-300 bg-red-50 p-4">
+                <div className="text-xs font-bold text-red-800">売り切れ（販売ブロック中）</div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-red-700">
+                  {inventoryStats.soldOut}品
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+              <div className="border-b border-slate-200 bg-slate-50 px-4 py-3 text-xs font-bold text-slate-600">
+                在庫の変更は、スプレッドシート連携がONの場合は即座にスプレッドシートの「商品マスタ・在庫」へ反映されます。
+              </div>
+              <div className="divide-y divide-slate-200">
+                {store.products.map((p) => {
+                  const pct =
+                    p.initialStock > 0
+                      ? Math.min(100, Math.round((p.stock / p.initialStock) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                    >
+                      <div className="min-w-[220px] flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            {p.company}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                            {p.group}
+                          </span>
+                          <span className="text-sm font-black text-slate-900">{p.name}</span>
+                          {p.stock <= 0 ? (
+                            <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-black text-white">
+                              売切・ブロック中
+                            </span>
+                          ) : p.stock <= store.settings.lowStockThreshold ? (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              残りわずか
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                          {p.productCode && <span className="font-mono">#{p.productCode}</span>}
+                          {p.jan && <span className="font-mono">{p.jan}</span>}
+                          <span className="tabular-nums">¥{p.price.toLocaleString()}</span>
+                          <span>初期在庫: {p.initialStock}</span>
+                        </div>
+                        <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            className={`h-full transition-all ${
+                              p.stock <= 0
+                                ? 'bg-red-600'
+                                : p.stock <= store.settings.lowStockThreshold
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-600'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => store.adjustStock(p.id, p.stock - 1)}
+                          disabled={p.stock <= 0}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          value={p.stock}
+                          onChange={(e) =>
+                            store.adjustStock(p.id, Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="tabular-nums h-9 w-16 rounded-lg border border-slate-300 bg-white text-center text-sm font-black text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => store.adjustStock(p.id, p.stock + 1)}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => store.adjustStock(p.id, p.stock + 5)}
+                          className="rounded-lg border border-emerald-600 bg-emerald-50 px-2.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                        >
+                          +5補充
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB 3: SALES, CASH COUNT & CSV ================= */}
+        {tab === 'sales' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-xl bg-slate-900 p-4 text-white">
+                <div className="text-xs font-bold text-slate-400">累計総売上</div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-emerald-400 sm:text-3xl">
+                  ¥{salesStats.totalRevenue.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-300 bg-white p-4">
+                <div className="text-xs font-bold text-slate-500">会計件数（完了）</div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-slate-900">
+                  {salesStats.completedCount}件
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-300 bg-white p-4">
+                <div className="text-xs font-bold text-slate-500">販売点数</div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-slate-900">
+                  {salesStats.totalItemsSold}点
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-300 bg-white p-4">
+                <div className="text-xs font-bold text-slate-500">平均客単価</div>
+                <div className="tabular-nums mt-1 text-2xl font-black text-slate-900">
+                  ¥{salesStats.avgBasket.toLocaleString()}
+                </div>
+              </div>
+            </div>
+
+            {/* CSV Export Panel */}
+            <div className="flex flex-col gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-black text-emerald-950">
+                  <FileSpreadsheet className="h-5 w-5 text-emerald-700" />
+                  会計報告用 CSV ダウンロード（会社・グループ・種類別対応）
+                </h2>
+                <p className="mt-0.5 text-xs text-emerald-900">
+                  UTF-8（BOM付き）形式で出力されるため、WindowsのExcelでも文字化けせずそのまま集計できます。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportSalesDetailCsv(store.sales)}
+                  disabled={store.sales.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                >
+                  <Download className="h-4 w-4" />
+                  会計明細CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportProductSummaryCsv(store.products, store.sales)}
+                  disabled={store.products.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <Download className="h-4 w-4" />
+                  商品・種類別集計CSV
+                </button>
+              </div>
+            </div>
+
+            {/* Group Rollup Summary Table */}
+            <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+              <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                <h3 className="text-xs font-black tracking-wide text-slate-700">
+                  グループ別 売上サマリー（板チョコ計・フィリング計・ミニチョコセット計 等）
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5 font-bold">会社</th>
+                      <th className="px-4 py-2.5 font-bold">商品グループ</th>
+                      <th className="px-4 py-2.5 text-right font-bold">種類数</th>
+                      <th className="px-4 py-2.5 text-right font-bold">販売数計</th>
+                      <th className="px-4 py-2.5 text-right font-bold">残在庫計</th>
+                      <th className="px-4 py-2.5 text-right font-bold">売上金額計</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {salesStats.groupRollup.map((g) => (
+                      <tr key={`${g.company}-${g.group}`} className="hover:bg-slate-50">
+                        <td className="px-4 py-2.5 font-bold text-slate-600">{g.company}</td>
+                        <td className="px-4 py-2.5 font-black text-slate-900">{g.group}</td>
+                        <td className="tabular-nums px-4 py-2.5 text-right">{g.variants}種</td>
+                        <td className="tabular-nums px-4 py-2.5 text-right font-bold text-emerald-700">
+                          {g.soldQty}点
+                        </td>
+                        <td className="tabular-nums px-4 py-2.5 text-right">
+                          {g.remaining} / {g.initialStock}
+                        </td>
+                        <td className="tabular-nums px-4 py-2.5 text-right font-black text-slate-900">
+                          ¥{g.revenue.toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Cash Close / Denomination Counter (matching last year's 1円〜10,000円 count table) */}
+            <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                <h3 className="flex items-center gap-1.5 text-xs font-black tracking-wide text-slate-800">
+                  <Calculator className="h-4 w-4 text-emerald-700" />
+                  レジ締め・金種別現金カウント（1円玉〜10,000円札）
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setCashCounts(EMPTY_COUNTS)}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800"
+                >
+                  枚数リセット
+                </button>
+              </div>
+              <div className="grid gap-4 p-4 lg:grid-cols-12">
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-3 lg:col-span-7">
+                  {DENOMINATIONS.map((d) => (
+                    <div
+                      key={d.key}
+                      className="rounded-lg border border-slate-200 bg-slate-50 p-2.5"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                        <span>{d.label}</span>
+                        <span className="tabular-nums text-slate-400">
+                          ¥{((cashCounts[d.key] || 0) * d.value).toLocaleString()}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cashCounts[d.key] || ''}
+                        placeholder="0枚"
+                        onChange={(e) =>
+                          setCashCounts({
+                            ...cashCounts,
+                            [d.key]: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                          })
+                        }
+                        className="tabular-nums mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-right text-sm font-black text-slate-900"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-4 lg:col-span-5">
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-600">レジ内現金合計</span>
+                      <span className="tabular-nums text-lg font-black text-slate-900">
+                        ¥{cashCountTotal.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-600">釣銭準備金（最初に入れた額）</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={startingFloat}
+                        onChange={(e) => setStartingFloat(e.target.value)}
+                        className="tabular-nums w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-sm font-bold"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-200 pt-2">
+                      <span className="font-bold text-slate-700">純現金増加額（現金 − 準備金）</span>
+                      <span className="tabular-nums text-base font-black text-slate-900">
+                        ¥{netCashIncrease.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-600">POS記録 売上合計</span>
+                      <span className="tabular-nums font-bold text-slate-800">
+                        ¥{salesStats.totalRevenue.toLocaleString()}
+                      </span>
+                    </div>
+                    <div
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
+                        cashDiscrepancy === 0
+                          ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
+                          : 'border-amber-400 bg-amber-50 text-amber-950'
+                      }`}
+                    >
+                      <span className="font-black">過不足額</span>
+                      <span className="tabular-nums text-lg font-black">
+                        {cashDiscrepancy === 0
+                          ? '±¥0（一致）'
+                          : `${cashDiscrepancy > 0 ? '+' : ''}¥${cashDiscrepancy.toLocaleString()}`}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={cashNote}
+                      onChange={(e) => setCashNote(e.target.value)}
+                      placeholder="メモ（例: 12/18 終了時点の締め確認）"
+                      className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={cashSending}
+                    onClick={handleSendCashCount}
+                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <Cloud className="h-4 w-4 text-emerald-400" />
+                    {cashSending
+                      ? 'スプレッドシートへ送信中...'
+                      : 'この金種カウントをスプレッドシートへ記録'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Transaction History */}
+            <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
+              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                <h3 className="text-xs font-black tracking-wide text-slate-700">
+                  取引履歴（全{store.sales.length}件）
+                </h3>
+                {salesStats.cancelledCount > 0 && (
+                  <span className="text-xs text-slate-500">
+                    取消済 {salesStats.cancelledCount}件を含む
+                  </span>
+                )}
+              </div>
+
+              {store.sales.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-400">
+                  会計履歴はまだありません。
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {store.sales.map((sale) => (
+                    <div
+                      key={sale.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 ${
+                        sale.status === 'cancelled' ? 'bg-slate-50 opacity-60' : ''
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-black text-slate-900">
+                            {sale.receiptNo}
+                          </span>
+                          <span className="font-mono text-xs text-slate-500">
+                            {formatDateTimeJa(sale.timestamp)}
+                          </span>
+                          {sale.status === 'cancelled' ? (
+                            <span className="rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                              取消済（在庫復元）
+                            </span>
+                          ) : (
+                            <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              完了
+                            </span>
+                          )}
+                          {sale.sheetSynced ? (
+                            <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                              シート同期済
+                            </span>
+                          ) : store.settings.spreadsheet.enabled ? (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              未送信
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="text-xs text-slate-700">
+                          {sale.items.map((i) => `${i.name} ×${i.quantity}`).join(' ／ ')}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="text-right">
+                          <div
+                            className={`tabular-nums text-base font-black ${
+                              sale.status === 'cancelled'
+                                ? 'line-through text-slate-400'
+                                : 'text-slate-900'
+                            }`}
+                          >
+                            ¥{sale.totalAmount.toLocaleString()}
+                          </div>
+                          <div className="tabular-nums text-[11px] text-slate-500">
+                            預 ¥{sale.receivedAmount.toLocaleString()} ／ 釣 ¥
+                            {sale.changeAmount.toLocaleString()}
+                          </div>
+                        </div>
+
+                        {sale.status === 'completed' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (
+                                window.confirm(
+                                  `取引 ${sale.receiptNo}（¥${sale.totalAmount.toLocaleString()}）を取り消して在庫を元に戻しますか？`
+                                )
+                              ) {
+                                await store.cancelSale(sale.id);
+                                showToast(`${sale.receiptNo} を取り消し、在庫を復元しました`);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            取消
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB 4: GOOGLE SPREADSHEET SYNC ================= */}
+        {tab === 'sheets' && (
+          <div className="space-y-4">
+            {/* Step-by-Step Setup Card */}
+            <div className="rounded-xl border border-slate-300 bg-white p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-black text-slate-900">
+                    <FileSpreadsheet className="h-5 w-5 text-emerald-700" />
+                    Googleスプレッドシート リアルタイム連携（無料・インストール不要）
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    Google Apps Script（GAS）をスプレッドシートに貼り付けるだけで、会計確定・取消・在庫変更のたびに以下の5シートがリアルタイム自動更新されます。
+                  </p>
+                </div>
+                <span
+                  className={`rounded-md px-3 py-1 text-xs font-black ${
+                    store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl
+                      ? 'bg-emerald-100 text-emerald-900'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl
+                    ? `連携中：${store.settings.spreadsheet.spreadsheetTitle || '設定済'}`
+                    : '未連携'}
+                </span>
+              </div>
+
+              {/* 5 Auto-created Sheets preview */}
+              <div className="mt-4 grid gap-2 sm:grid-cols-5">
+                {[
+                  { name: '商品マスタ・在庫', desc: '種類・フレーバー別の残在庫と売上' },
+                  { name: 'グループ別集計', desc: '板チョコ計・フィリング計等の自動集計' },
+                  { name: '売上履歴', desc: '全会計明細と取消ステータス' },
+                  { name: '日別売上サマリー', desc: '複数日開催の売上推移と会社別内訳' },
+                  { name: '現金点検（金種表）', desc: '1円〜1万円カウントと過不足照合' },
+                ].map((s) => (
+                  <div
+                    key={s.name}
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-2.5"
+                  >
+                    <div className="text-xs font-black text-slate-900">{s.name}</div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-slate-600">{s.desc}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* 3 Easy Setup Steps */}
+              <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div className="text-xs font-black text-slate-800">
+                  かんたん連携手順（初回のみ・約2分）
+                </div>
+                <ol className="space-y-2 text-xs leading-relaxed text-slate-700">
+                  <li className="flex flex-wrap items-center gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-black text-white">
+                      1
+                    </span>
+                    <span>
+                      連携用のGoogle Apps Scriptコードをコピーします：
+                    </span>
+                    <button
+                      type="button"
+                      onClick={copyGasCode}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      {gasCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {gasCopied ? 'コピー完了！' : 'GASコードをコピー'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowGasPreview((v) => !v)}
+                      className="text-xs font-bold text-slate-600 underline"
+                    >
+                      {showGasPreview ? 'コードを隠す' : 'コードを表示'}
+                    </button>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-black text-white">
+                      2
+                    </span>
+                    <span>
+                      連携したいGoogleスプレッドシートを開き、メニューの
+                      <strong>「拡張機能」→「Apps Script」</strong>
+                      を開いて、元のコードを消して貼り付け・保存します。
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-black text-white">
+                      3
+                    </span>
+                    <span>
+                      右上の<strong>「デプロイ」→「新しいデプロイ」</strong>から、種類を
+                      <strong>「ウェブアプリ」</strong>、アクセスできるユーザーを
+                      <strong>「全員」</strong>にしてデプロイし、発行されたURL（
+                      <code className="rounded bg-white px-1">.../exec</code>）を下に貼り付けます。
+                    </span>
+                  </li>
+                </ol>
+
+                {showGasPreview && (
+                  <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-[11px] text-emerald-200">
+                    {GAS_SCRIPT_SOURCE}
+                  </pre>
+                )}
+              </div>
+
+              {/* URL Form */}
+              <form onSubmit={handleSaveSheetConfig} className="mt-5 space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">
+                    Google Apps Script ウェブアプリURL
+                  </label>
+                  <div className="mt-1 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="url"
+                      value={sheetUrlDraft}
+                      onChange={(e) => setSheetUrlDraft(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      disabled={sheetBusy || !sheetUrlDraft.trim()}
+                      onClick={handleTestSheetConnection}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${sheetBusy ? 'animate-spin' : ''}`} />
+                      接続テスト
+                    </button>
+                  </div>
+                </div>
+
+                {sheetTestMsg && (
+                  <div
+                    className={`rounded-lg border px-3.5 py-2.5 text-xs font-bold ${
+                      sheetTestMsg.ok
+                        ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
+                        : 'border-red-300 bg-red-50 text-red-800'
+                    }`}
+                  >
+                    {sheetTestMsg.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-5 pt-1 text-xs font-bold text-slate-700">
+                  <label className="inline-flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={sheetEnabledDraft}
+                      onChange={(e) => setSheetEnabledDraft(e.target.checked)}
+                      className="h-4 w-4 accent-emerald-700"
+                    />
+                    スプレッドシート連携を有効にする
+                  </label>
+                  <label className="inline-flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={sheetAutoDraft}
+                      onChange={(e) => setSheetAutoDraft(e.target.checked)}
+                      className="h-4 w-4 accent-emerald-700"
+                    />
+                    会計確定・取消・在庫変更時にリアルタイム自動同期する
+                  </label>
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-800"
+                  >
+                    <Save className="h-4 w-4" />
+                    連携設定を保存
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Manual Push / Pull Controls */}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-300 bg-white p-5">
+                <h3 className="text-sm font-black text-slate-900">
+                  POS → スプレッドシートへ一括同期（Push）
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  現在の全商品マスタ（種類別在庫）・全売上履歴・グループ別集計・日別サマリーをスプレッドシートへ即時反映します。初回のシート作成や、未送信データ（現在 {store.unsyncedSalesCount}件）の一括送信に使います。
+                </p>
+                {store.settings.spreadsheet.lastSyncedAt && (
+                  <p className="mt-2 font-mono text-[11px] text-slate-500">
+                    最終同期：{formatDateTimeJa(store.settings.spreadsheet.lastSyncedAt)}
+                  </p>
+                )}
+                {store.sheetSyncError && (
+                  <p className="mt-2 text-xs font-bold text-red-600">{store.sheetSyncError}</p>
+                )}
+                <button
+                  type="button"
+                  disabled={
+                    store.sheetSyncState === 'syncing' || !store.settings.spreadsheet.webAppUrl
+                  }
+                  onClick={async () => {
+                    const res = await store.syncAllToSheet();
+                    showToast(
+                      res.ok
+                        ? '全データをGoogleスプレッドシートへ同期しました！'
+                        : res.error ?? '同期に失敗しました'
+                    );
+                  }}
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                >
+                  <Cloud className="h-4 w-4" />
+                  {store.sheetSyncState === 'syncing'
+                    ? '同期中...'
+                    : '今すぐスプレッドシートへ全同期する'}
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-300 bg-white p-5">
+                <h3 className="text-sm font-black text-slate-900">
+                  スプレッドシート → POSへ商品を取り込む（Pull）
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  事前にみんなでスプレッドシートの「商品マスタ・在庫」シートに入力した商品・種類・JANコード・在庫数を、このレジ端末へ一括読み込みします。
+                </p>
+                <div className="mt-4 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      store.sheetSyncState === 'syncing' || !store.settings.spreadsheet.webAppUrl
+                    }
+                    onClick={async () => {
+                      const res = await store.pullProductsFromSheet('merge');
+                      showToast(
+                        res.ok
+                          ? `スプレッドシートから${res.count}件の商品を取り込みました`
+                          : res.error ?? '読み込みに失敗しました'
+                      );
+                    }}
+                    className="flex-1 rounded-lg bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    追加・更新取込
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      store.sheetSyncState === 'syncing' || !store.settings.spreadsheet.webAppUrl
+                    }
+                    onClick={async () => {
+                      if (
+                        !window.confirm(
+                          '現在のPOS内の商品をスプレッドシートの内容で完全に置き換えます。よろしいですか？'
+                        )
+                      ) {
+                        return;
+                      }
+                      const res = await store.pullProductsFromSheet('replace');
+                      showToast(
+                        res.ok
+                          ? `${res.count}件の商品でマスタを置き換えました`
+                          : res.error ?? '読み込みに失敗しました'
+                      );
+                    }}
+                    className="flex-1 rounded-lg border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    全置換で取込
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB 5: SETTINGS & BARCODE PRINT ================= */}
+        {tab === 'settings' && (
+          <div className="space-y-4">
+            <form
+              onSubmit={handleSaveSettings}
+              className="no-print space-y-5 rounded-xl border border-slate-300 bg-white p-5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h2 className="text-sm font-black text-slate-900">
+                  バザー基本情報・お客さん画面メッセージ設定
+                </h2>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                >
+                  <Save className="h-4 w-4" />
+                  設定を保存
+                </button>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-600">店舗・バザー名</label>
+                  <input
+                    type="text"
+                    value={settingsDraft.bazaarName}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, bazaarName: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600">サブタイトル</label>
+                  <input
+                    type="text"
+                    value={settingsDraft.subtitle}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, subtitle: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-bold text-slate-600">
+                    お客さん画面の待機メッセージ
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsDraft.welcomeMessage}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, welcomeMessage: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              {/* Impact Message Tiers */}
+              <div className="border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-black text-slate-800">
+                      お買い物合計に応じた応援メッセージ（お客さん画面に表示）
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      購入商品の生産国名と組み合わせて自動表示されます。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        impactTiers: [
+                          ...settingsDraft.impactTiers,
+                          { minAmount: 1500, title: 'あたたかいご支援をありがとう！', message: '' },
+                        ],
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    段階を追加
+                  </button>
+                </div>
+
+                <div className="mt-3 space-y-2">
+                  {settingsDraft.impactTiers.map((tier, idx) => (
+                    <div
+                      key={idx}
+                      className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-12"
+                    >
+                      <div className="sm:col-span-2">
+                        <label className="text-[11px] font-bold text-slate-500">金額以上(円)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={tier.minAmount}
+                          onChange={(e) => {
+                            const next = [...settingsDraft.impactTiers];
+                            next[idx] = { ...tier, minAmount: Number(e.target.value) || 0 };
+                            setSettingsDraft({ ...settingsDraft, impactTiers: next });
+                          }}
+                          className="tabular-nums mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="text-[11px] font-bold text-slate-500">見出しタイトル</label>
+                        <input
+                          type="text"
+                          value={tier.title}
+                          onChange={(e) => {
+                            const next = [...settingsDraft.impactTiers];
+                            next[idx] = { ...tier, title: e.target.value };
+                            setSettingsDraft({ ...settingsDraft, impactTiers: next });
+                          }}
+                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="text-[11px] font-bold text-slate-500">メッセージ本文</label>
+                        <input
+                          type="text"
+                          value={tier.message}
+                          onChange={(e) => {
+                            const next = [...settingsDraft.impactTiers];
+                            next[idx] = { ...tier, message: e.target.value };
+                            setSettingsDraft({ ...settingsDraft, impactTiers: next });
+                          }}
+                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="flex items-end justify-end sm:col-span-1">
+                        {settingsDraft.impactTiers.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsDraft({
+                                ...settingsDraft,
+                                impactTiers: settingsDraft.impactTiers.filter((_, i) => i !== idx),
+                              });
+                            }}
+                            className="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </form>
+
+            {/* Backup & Transfer */}
+            <div className="no-print rounded-xl border border-slate-300 bg-white p-5">
+              <h2 className="text-sm font-black text-slate-900">
+                バックアップ・端末間のデータ移行（写真含むフルバックアップ）
+              </h2>
+              <p className="mt-1 text-xs text-slate-600">
+                商品写真も含めて丸ごと別端末（Chromebook → Windowsタブレット等）へ移行したい場合はJSONバックアップを使えます。
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportBackupJson(store.settings, store.products, store.sales)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  <Download className="h-4 w-4" />
+                  全データJSON保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => backupFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Upload className="h-4 w-4" />
+                  JSONから復元
+                </button>
+                <input
+                  ref={backupFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => handleBackupImport(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (window.confirm('売上履歴だけをすべて消去しますか？（商品は残ります）')) {
+                      await store.clearAllSales();
+                      showToast('売上履歴をリセットしました');
+                    }
+                  }}
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+                >
+                  テスト売上リセット
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (window.confirm('登録商品をすべて削除しますか？')) {
+                      await store.clearAllProducts();
+                      showToast('全商品を削除しました');
+                    }
+                  }}
+                  className="rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-50"
+                >
+                  全商品削除
+                </button>
+              </div>
+            </div>
+
+            {/* Test JAN Barcode Sheet */}
+            <div className="rounded-xl border border-slate-300 bg-white p-5">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-black text-slate-900">
+                    テスト用 JANバーコードシート（画面読取・印刷対応）
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-600">
+                    手元のチョコ（4524295004032 / 4524295002205）だけでなく、他の登録商品のバーコードもここで表示・印刷してテストできます。
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBarcodeSheet((v) => !v)}
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                  >
+                    {showBarcodeSheet ? '一覧を閉じる' : 'バーコード一覧を表示'}
+                  </button>
+                  {showBarcodeSheet && (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                    >
+                      <Printer className="h-4 w-4" />
+                      印刷
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showBarcodeSheet && (
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {store.products
+                    .filter((p) => p.jan)
+                    .map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex flex-col items-center rounded-xl border border-slate-300 bg-white p-3 text-center"
+                      >
+                        <div className="text-xs font-black text-slate-900">{p.name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {p.company} ・ ¥{p.price.toLocaleString()} ・ 在庫{p.stock}
+                        </div>
+                        <JanBarcodeSvg
+                          jan={p.jan}
+                          height={52}
+                          width={1.7}
+                          className="mt-1 max-w-full"
+                        />
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* ================= PRODUCT FORM MODAL ================= */}
+      {editingForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-5">
+          <form
+            onSubmit={handleSaveProduct}
+            className="animate-pop-in max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-300 bg-slate-50 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3.5 text-white">
+              <h2 className="text-base font-black">
+                {isNewProduct ? '商品を新規登録（種類別管理）' : '商品情報を編集'}
+              </h2>
+              <button
+                type="button"
+                onClick={closeForm}
+                className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5">
+              {formError && (
+                <div className="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-700">
+                  {formError}
+                </div>
+              )}
+
+              {/* JAN & Supplier Product Code */}
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700">
+                    JANコード（市販バーコード）＆ 商品番号（シャプラニール雑貨等）
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setJanScannerOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      {janScannerOpen ? 'カメラ停止' : 'カメラでJAN読取'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rand = String(Math.floor(100000 + Math.random() * 899999));
+                        setEditingForm({
+                          ...editingForm,
+                          jan: makeValidJan13(`490000${rand}`),
+                        });
+                      }}
+                      className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      テスト用生成
+                    </button>
+                  </div>
+                </div>
+
+                {janScannerOpen && (
+                  <div className="mt-2.5">
+                    <BarcodeScanner
+                      mode="jan"
+                      active={janScannerOpen}
+                      compact
+                      onDetected={(code) => {
+                        setEditingForm((prev) => (prev ? { ...prev, jan: code } : prev));
+                        setJanScannerOpen(false);
+                      }}
+                      overlayMessage="パッケージ裏のJANバーコードをかざしてください"
+                    />
+                  </div>
+                )}
+
+                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={editingForm.jan}
+                      onChange={(e) =>
+                        setEditingForm({ ...editingForm, jan: normalizeJan(e.target.value) })
+                      }
+                      placeholder="JANコード（例: 4524295004032）"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-sm font-bold tracking-wider"
+                    />
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={editingForm.productCode}
+                      onChange={(e) =>
+                        setEditingForm({ ...editingForm, productCode: e.target.value })
+                      }
+                      placeholder="商品番号(例: 39141)"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-sm font-bold"
+                    />
+                  </div>
+                </div>
+                {editingForm.jan.length >= 8 && (
+                  <div className="mt-1 text-[11px]">
+                    {isValidJan(editingForm.jan) ? (
+                      <span className="font-bold text-emerald-700">
+                        ✓ 正しいJANチェックディジットです
+                      </span>
+                    ) : (
+                      <span className="text-amber-700">
+                        ※ 標準JAN桁数/チェックディジットと異なりますが登録は可能です
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Hierarchy: Company -> Group -> Variant -> Display Name */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">会社・仕入れ先 *</label>
+                  <input
+                    list="company-presets"
+                    value={editingForm.company}
+                    onChange={(e) => setEditingForm({ ...editingForm, company: e.target.value })}
+                    placeholder="例: People Tree / シャプラニール"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                  <datalist id="company-presets">
+                    {COMPANY_PRESETS.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">
+                    商品グループ（親分類）*
+                  </label>
+                  <input
+                    list="group-presets"
+                    value={editingForm.group}
+                    onChange={(e) => setEditingForm({ ...editingForm, group: e.target.value })}
+                    placeholder="例: チョコ・板チョコ / チョコ・フィリング"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                  <datalist id="group-presets">
+                    {GROUP_PRESETS.map((g) => (
+                      <option key={g} value={g} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">
+                    種類・フレーバー・柄（細かい分類）
+                  </label>
+                  <input
+                    type="text"
+                    value={editingForm.variant}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setEditingForm((prev) => {
+                        if (!prev) return prev;
+                        const suggested = v
+                          ? `${prev.group.replace(/^チョコ・/, '')}（${v}）`
+                          : prev.name;
+                        const shouldAutoFill =
+                          isNewProduct &&
+                          (!prev.name ||
+                            prev.name ===
+                              `${prev.group.replace(/^チョコ・/, '')}（${prev.variant}）`);
+                        return {
+                          ...prev,
+                          variant: v,
+                          name: shouldAutoFill ? suggested : prev.name,
+                        };
+                      });
+                    }}
+                    placeholder="例: オーガニック オレンジ / プラリネ / イエティ 白"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">表示用の正式商品名 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingForm.name}
+                    onChange={(e) => setEditingForm({ ...editingForm, name: e.target.value })}
+                    placeholder="例: 板チョコ（オーガニック オレンジ）"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">販売価格（税込・円）*</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={editingForm.price}
+                    onChange={(e) => setEditingForm({ ...editingForm, price: e.target.value })}
+                    className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">現在在庫数（個）*</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={editingForm.stock}
+                    onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
+                    className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">生産国プリセット</label>
+                  <select
+                    value={editingForm.countryCode}
+                    onChange={(e) => {
+                      const preset = getCountryPreset(e.target.value);
+                      setEditingForm({
+                        ...editingForm,
+                        countryCode: preset.code,
+                        countryName: preset.name,
+                        region: preset.region,
+                      });
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {COUNTRY_PRESETS.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.flag} {c.name}（{c.region}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">生産国表示名</label>
+                  <input
+                    type="text"
+                    value={editingForm.countryName}
+                    onChange={(e) =>
+                      setEditingForm({ ...editingForm, countryName: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              {/* Photo Upload */}
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5">
+                <label className="text-xs font-bold text-slate-700">
+                  商品写真（お客さん画面に表示・自動で軽量圧縮されます）
+                </label>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  {editingForm.imageDataUrl ? (
+                    <img
+                      src={editingForm.imageDataUrl}
+                      alt="プレビュー"
+                      className="h-20 w-28 rounded-lg border border-slate-200 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-20 w-28 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-400">
+                      画像なし
+                    </div>
+                  )}
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100">
+                    <ImagePlus className="h-4 w-4" />
+                    写真を選択 / 撮影
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
+                    />
+                  </label>
+                  {editingForm.imageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingForm({ ...editingForm, imageDataUrl: undefined })}
+                      className="text-xs font-bold text-red-600 hover:underline"
+                    >
+                      写真を削除
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Certification / Feature Badges */}
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5">
+                <label className="text-xs font-bold text-slate-700">
+                  認証・特徴ラベル（複数選択可）
+                </label>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {CERTIFICATION_BADGES.map((b) => {
+                    const selected = editingForm.badges.includes(b.id);
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => handleToggleBadge(b.id)}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-bold transition ${
+                          selected
+                            ? `${b.bgClass} ${b.textClass} ${b.borderClass} ring-2 ring-slate-900/25`
+                            : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span>{b.symbol}</span>
+                        <span>{b.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Story */}
+              <div>
+                <label className="text-xs font-bold text-slate-700">
+                  フェアトレード・ストーリー（お客さん画面で紹介する説明文）
+                </label>
+                <textarea
+                  rows={3}
+                  value={editingForm.story}
+                  onChange={(e) => setEditingForm({ ...editingForm, story: e.target.value })}
+                  placeholder="例: 九州産抹茶を練りこんだホワイトチョコに、香ばしいサクサクパフのアクセント。"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-6 py-2.5 text-xs font-bold text-white hover:bg-emerald-800"
+                >
+                  <Save className="h-4 w-4" />
+                  {isNewProduct ? '登録する' : '変更を保存'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
