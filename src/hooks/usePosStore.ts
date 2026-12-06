@@ -34,11 +34,13 @@ import { playBeepError, playBeepOk, playCashRegister } from '../utils/sound';
 import { generateRoomCode } from '../utils/sync';
 import {
   cancelSaleToSpreadsheet,
+  deleteProductFromSpreadsheet,
   pullProductsFromSpreadsheet,
   recordCashCountToSpreadsheet,
   recordSaleToSpreadsheet,
   syncAllToSpreadsheet,
   syncProductsToSpreadsheet,
+  upsertProductToSpreadsheet,
 } from '../utils/sheets';
 
 export type SheetSyncState = 'disabled' | 'idle' | 'syncing' | 'synced' | 'error';
@@ -57,7 +59,7 @@ export interface PosStore {
   totalAmount: number;
   totalCount: number;
 
-  // Spreadsheet real-time sync state
+  // Spreadsheet real-time bidirectional sync
   sheetSyncState: SheetSyncState;
   sheetSyncError: string | null;
   unsyncedSalesCount: number;
@@ -108,6 +110,35 @@ function sortProducts(list: Product[]): Product[] {
   });
 }
 
+function attachLocalImages(incoming: Product[], existing: Product[]): Product[] {
+  const byId = new Map<string, string>();
+  const byJan = new Map<string, string>();
+  const byCode = new Map<string, string>();
+  const byName = new Map<string, string>();
+
+  for (const p of existing) {
+    if (!p.imageDataUrl) continue;
+    byId.set(p.id, p.imageDataUrl);
+    const jan = normalizeJan(p.jan);
+    if (jan) byJan.set(jan, p.imageDataUrl);
+    if (p.productCode) byCode.set(p.productCode.trim(), p.imageDataUrl);
+    byName.set(p.name.trim(), p.imageDataUrl);
+  }
+
+  return sortProducts(
+    incoming.map((p) => {
+      if (p.imageDataUrl) return p;
+      const jan = normalizeJan(p.jan);
+      const img =
+        byId.get(p.id) ??
+        (jan ? byJan.get(jan) : undefined) ??
+        (p.productCode ? byCode.get(p.productCode.trim()) : undefined) ??
+        byName.get(p.name.trim());
+      return img ? { ...p, imageDataUrl: img } : p;
+    })
+  );
+}
+
 export function usePosStore(): PosStore {
   const [loaded, setLoaded] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
@@ -127,6 +158,7 @@ export function usePosStore(): PosStore {
   const cartRef = useRef<CartItem[]>(cart);
   const settingsRef = useRef<BazaarSettings>(settings);
   const salesRef = useRef<SaleRecord[]>(sales);
+  const writeInFlightRef = useRef<number>(0);
 
   productsRef.current = products;
   cartRef.current = cart;
@@ -198,41 +230,65 @@ export function usePosStore(): PosStore {
         settingsRef.current.spreadsheet.autoSyncOnSale
     );
 
+  /**
+   * Applies authoritative products returned by Google Spreadsheet while keeping
+   * locally uploaded product photos intact.
+   */
+  const applyAuthoritativeSheetProducts = useCallback(async (sheetProducts: Product[]) => {
+    if (!sheetProducts || sheetProducts.length === 0) return;
+    const withImages = attachLocalImages(sheetProducts, productsRef.current);
+    await dbClearProducts();
+    await dbPutProducts(withImages);
+    productsRef.current = withImages;
+    setProducts(withImages);
+  }, []);
+
   const syncAllToSheet = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     const url = settingsRef.current.spreadsheet.webAppUrl.trim();
     if (!url) {
       return { ok: false, error: 'ウェブアプリURLが設定されていません。' };
     }
+    writeInFlightRef.current += 1;
     setSheetSyncState('syncing');
     setSheetSyncError(null);
 
-    const res = await syncAllToSpreadsheet(url, productsRef.current, salesRef.current);
-    if (res.ok) {
-      const now = Date.now();
-      const markedSales = salesRef.current.map((s) => ({
-        ...s,
-        sheetSynced: true,
-        sheetSyncedAt: s.sheetSyncedAt ?? now,
-      }));
-      await dbPutSales(markedSales);
-      salesRef.current = markedSales;
-      setSales(markedSales);
-      await persistSpreadsheetMeta({
-        spreadsheetTitle: res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
-        lastSyncedAt: now,
-        lastSyncError: undefined,
-      });
-      setSheetSyncState('synced');
-      return { ok: true };
+    try {
+      const res = await syncAllToSpreadsheet(url, productsRef.current, salesRef.current);
+      if (res.ok) {
+        const now = Date.now();
+        const markedSales = salesRef.current.map((s) => ({
+          ...s,
+          sheetSynced: true,
+          sheetSyncedAt: s.sheetSyncedAt ?? now,
+        }));
+        await dbPutSales(markedSales);
+        salesRef.current = markedSales;
+        setSales(markedSales);
+
+        // Reflect any direct spreadsheet edits back into POS (non-destructive)
+        if (res.products && res.products.length > 0) {
+          await applyAuthoritativeSheetProducts(res.products);
+        }
+
+        await persistSpreadsheetMeta({
+          spreadsheetTitle: res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
+          lastSyncedAt: now,
+          lastSyncError: undefined,
+        });
+        setSheetSyncState('synced');
+        return { ok: true };
+      }
+
+      setSheetSyncState('error');
+      setSheetSyncError(res.error ?? '同期に失敗しました');
+      await persistSpreadsheetMeta({ lastSyncError: res.error });
+      return { ok: false, error: res.error };
+    } finally {
+      writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
     }
+  }, [applyAuthoritativeSheetProducts, persistSpreadsheetMeta]);
 
-    setSheetSyncState('error');
-    setSheetSyncError(res.error ?? '同期に失敗しました');
-    await persistSpreadsheetMeta({ lastSyncError: res.error });
-    return { ok: false, error: res.error };
-  }, [persistSpreadsheetMeta]);
-
-  // Auto-retry unsynced sales when browser comes back online
+  // Auto-retry unsynced sales on reconnect
   useEffect(() => {
     const onOnline = () => {
       if (!isSheetAutoActive()) return;
@@ -245,30 +301,47 @@ export function usePosStore(): PosStore {
     return () => window.removeEventListener('online', onOnline);
   }, [syncAllToSheet]);
 
-  const triggerProductsBackgroundSync = useCallback(
-    (nextProducts: Product[], nextSales: SaleRecord[]) => {
-      if (!isSheetAutoActive()) return;
+  // Periodic background auto-pull (every 15s) so direct spreadsheet edits
+  // (price changes, new rows, stock refills) reflect automatically in POS!
+  useEffect(() => {
+    const enabled =
+      loaded &&
+      settings.spreadsheet.enabled &&
+      Boolean(settings.spreadsheet.webAppUrl.trim()) &&
+      settings.spreadsheet.autoPullFromSheet !== false;
+
+    if (!enabled) return;
+
+    const pullQuietly = async () => {
+      if (document.visibilityState === 'hidden') return;
+      if (writeInFlightRef.current > 0) return;
       const url = settingsRef.current.spreadsheet.webAppUrl.trim();
-      setSheetSyncState('syncing');
-      syncProductsToSpreadsheet(url, nextProducts, nextSales).then(async (res) => {
-        if (res.ok) {
-          setSheetSyncState('synced');
-          setSheetSyncError(null);
-          await persistSpreadsheetMeta({
-            spreadsheetTitle:
-              res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
-            lastSyncedAt: Date.now(),
-            lastSyncError: undefined,
-          });
-        } else {
-          setSheetSyncState('error');
-          setSheetSyncError(res.error ?? '同期に失敗しました');
-          await persistSpreadsheetMeta({ lastSyncError: res.error });
-        }
-      });
-    },
-    [persistSpreadsheetMeta]
-  );
+      if (!url) return;
+
+      // If local unsynced sales exist, push them first so stock never rolls back
+      if (salesRef.current.some((s) => !s.sheetSynced)) {
+        await syncAllToSheet();
+        return;
+      }
+
+      const res = await pullProductsFromSpreadsheet(url);
+      if (res.ok && res.products.length > 0 && writeInFlightRef.current === 0) {
+        await applyAuthoritativeSheetProducts(res.products);
+        setSheetSyncState('synced');
+        setSheetSyncError(null);
+      }
+    };
+
+    const timer = window.setInterval(pullQuietly, 15000);
+    return () => clearInterval(timer);
+  }, [
+    loaded,
+    settings.spreadsheet.enabled,
+    settings.spreadsheet.webAppUrl,
+    settings.spreadsheet.autoPullFromSheet,
+    syncAllToSheet,
+    applyAuthoritativeSheetProducts,
+  ]);
 
   const addProductCore = useCallback(
     (product: Product | undefined, codeForMsg: string, playSound = true): ScanFeedback => {
@@ -287,7 +360,6 @@ export function usePosStore(): PosStore {
         return fb;
       }
 
-      // Strictly block out-of-stock items
       if (product.stock <= 0) {
         playBeepError(soundOn);
         const fb: ScanFeedback = {
@@ -539,42 +611,52 @@ export function usePosStore(): PosStore {
       setLastCompletedSale(record);
       playCashRegister(settingsRef.current.soundEnabled);
 
-      // Real-time background push to Google Spreadsheet
+      // Non-destructive real-time push to Google Spreadsheet + absorb sheet edits back
       if (isSheetAutoActive()) {
         const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+        writeInFlightRef.current += 1;
         setSheetSyncState('syncing');
-        recordSaleToSpreadsheet(url, record, updatedProducts, nextSales).then(async (res) => {
-          if (res.ok) {
-            const syncedAt = Date.now();
-            const syncedRecord: SaleRecord = {
-              ...record,
-              sheetSynced: true,
-              sheetSyncedAt: syncedAt,
-            };
-            await dbPutSale(syncedRecord);
-            salesRef.current = salesRef.current.map((s) =>
-              s.id === record.id ? syncedRecord : s
-            );
-            setSales(salesRef.current);
-            setSheetSyncState('synced');
-            setSheetSyncError(null);
-            await persistSpreadsheetMeta({
-              spreadsheetTitle:
-                res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
-              lastSyncedAt: syncedAt,
-              lastSyncError: undefined,
-            });
-          } else {
-            setSheetSyncState('error');
-            setSheetSyncError(res.error ?? 'スプレッドシート送信に失敗しました');
-            await persistSpreadsheetMeta({ lastSyncError: res.error });
-          }
-        });
+        recordSaleToSpreadsheet(url, record, updatedProducts, nextSales)
+          .then(async (res) => {
+            if (res.ok) {
+              const syncedAt = Date.now();
+              const syncedRecord: SaleRecord = {
+                ...record,
+                sheetSynced: true,
+                sheetSyncedAt: syncedAt,
+              };
+              await dbPutSale(syncedRecord);
+              salesRef.current = salesRef.current.map((s) =>
+                s.id === record.id ? syncedRecord : s
+              );
+              setSales(salesRef.current);
+
+              if (res.products && res.products.length > 0 && writeInFlightRef.current <= 1) {
+                await applyAuthoritativeSheetProducts(res.products);
+              }
+
+              setSheetSyncState('synced');
+              setSheetSyncError(null);
+              await persistSpreadsheetMeta({
+                spreadsheetTitle:
+                  res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
+                lastSyncedAt: syncedAt,
+                lastSyncError: undefined,
+              });
+            } else {
+              setSheetSyncState('error');
+              setSheetSyncError(res.error ?? 'スプレッドシート送信に失敗しました');
+              await persistSpreadsheetMeta({ lastSyncError: res.error });
+            }
+          })
+          .finally(() => {
+            writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
+          });
       }
 
       return record;
     },
-    [persistSpreadsheetMeta]
+    [applyAuthoritativeSheetProducts, persistSpreadsheetMeta]
   );
 
   const cancelSale = useCallback(
@@ -615,29 +697,37 @@ export function usePosStore(): PosStore {
 
       if (isSheetAutoActive()) {
         const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+        writeInFlightRef.current += 1;
         setSheetSyncState('syncing');
-        cancelSaleToSpreadsheet(url, saleId, updatedProducts, nextSales).then(async (res) => {
-          if (res.ok) {
-            const syncedAt = Date.now();
-            const syncedSale: SaleRecord = {
-              ...updatedSale,
-              sheetSynced: true,
-              sheetSyncedAt: syncedAt,
-            };
-            await dbPutSale(syncedSale);
-            salesRef.current = salesRef.current.map((s) => (s.id === saleId ? syncedSale : s));
-            setSales(salesRef.current);
-            setSheetSyncState('synced');
-            setSheetSyncError(null);
-            await persistSpreadsheetMeta({ lastSyncedAt: syncedAt, lastSyncError: undefined });
-          } else {
-            setSheetSyncState('error');
-            setSheetSyncError(res.error ?? '取消の同期に失敗しました');
-          }
-        });
+        cancelSaleToSpreadsheet(url, updatedSale, updatedProducts, nextSales)
+          .then(async (res) => {
+            if (res.ok) {
+              const syncedAt = Date.now();
+              const syncedSale: SaleRecord = {
+                ...updatedSale,
+                sheetSynced: true,
+                sheetSyncedAt: syncedAt,
+              };
+              await dbPutSale(syncedSale);
+              salesRef.current = salesRef.current.map((s) => (s.id === saleId ? syncedSale : s));
+              setSales(salesRef.current);
+              if (res.products && res.products.length > 0 && writeInFlightRef.current <= 1) {
+                await applyAuthoritativeSheetProducts(res.products);
+              }
+              setSheetSyncState('synced');
+              setSheetSyncError(null);
+              await persistSpreadsheetMeta({ lastSyncedAt: syncedAt, lastSyncError: undefined });
+            } else {
+              setSheetSyncState('error');
+              setSheetSyncError(res.error ?? '取消の同期に失敗しました');
+            }
+          })
+          .finally(() => {
+            writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
+          });
       }
     },
-    [persistSpreadsheetMeta]
+    [applyAuthoritativeSheetProducts, persistSpreadsheetMeta]
   );
 
   const clearAllSales = useCallback(async () => {
@@ -668,21 +758,64 @@ export function usePosStore(): PosStore {
       );
       productsRef.current = next;
       setProducts(next);
-      triggerProductsBackgroundSync(next, salesRef.current);
+
+      // Row-level non-destructive upsert (never overwrites other rows or custom columns)
+      if (isSheetAutoActive()) {
+        const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+        writeInFlightRef.current += 1;
+        setSheetSyncState('syncing');
+        upsertProductToSpreadsheet(url, normalized)
+          .then(async (res) => {
+            if (res.ok) {
+              setSheetSyncState('synced');
+              setSheetSyncError(null);
+              await persistSpreadsheetMeta({
+                lastSyncedAt: Date.now(),
+                lastSyncError: undefined,
+              });
+            } else {
+              setSheetSyncState('error');
+              setSheetSyncError(res.error ?? '商品同期に失敗しました');
+            }
+          })
+          .finally(() => {
+            writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
+          });
+      }
     },
-    [triggerProductsBackgroundSync]
+    [persistSpreadsheetMeta]
   );
 
   const deleteProduct = useCallback(
     async (id: string) => {
+      const target = productsRef.current.find((p) => p.id === id);
       await dbDeleteProduct(id);
       const next = productsRef.current.filter((p) => p.id !== id);
       productsRef.current = next;
       setProducts(next);
       setCart((prev) => prev.filter((c) => c.productId !== id));
-      triggerProductsBackgroundSync(next, salesRef.current);
+
+      if (isSheetAutoActive() && target) {
+        const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+        writeInFlightRef.current += 1;
+        setSheetSyncState('syncing');
+        deleteProductFromSpreadsheet(url, target)
+          .then(async (res) => {
+            if (res.ok) {
+              setSheetSyncState('synced');
+              setSheetSyncError(null);
+              await persistSpreadsheetMeta({ lastSyncedAt: Date.now(), lastSyncError: undefined });
+            } else {
+              setSheetSyncState('error');
+              setSheetSyncError(res.error ?? '削除同期に失敗しました');
+            }
+          })
+          .finally(() => {
+            writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
+          });
+      }
     },
-    [triggerProductsBackgroundSync]
+    [persistSpreadsheetMeta]
   );
 
   const adjustStock = useCallback(
@@ -700,21 +833,39 @@ export function usePosStore(): PosStore {
       const next = productsRef.current.map((p) => (p.id === id ? updated : p));
       productsRef.current = next;
       setProducts(next);
-      triggerProductsBackgroundSync(next, salesRef.current);
+
+      if (isSheetAutoActive()) {
+        const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+        writeInFlightRef.current += 1;
+        setSheetSyncState('syncing');
+        upsertProductToSpreadsheet(url, updated)
+          .then(async (res) => {
+            if (res.ok) {
+              setSheetSyncState('synced');
+              setSheetSyncError(null);
+              await persistSpreadsheetMeta({ lastSyncedAt: Date.now(), lastSyncError: undefined });
+            } else {
+              setSheetSyncState('error');
+              setSheetSyncError(res.error ?? '在庫同期に失敗しました');
+            }
+          })
+          .finally(() => {
+            writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
+          });
+      }
     },
-    [triggerProductsBackgroundSync]
+    [persistSpreadsheetMeta]
   );
 
   const importProducts = useCallback(
     async (incoming: Product[], mode: 'merge' | 'replace'): Promise<number> => {
       if (mode === 'replace') {
+        const withImages = attachLocalImages(incoming, productsRef.current);
         await dbClearProducts();
-        await dbPutProducts(incoming);
-        const next = sortProducts(incoming);
-        productsRef.current = next;
-        setProducts(next);
+        await dbPutProducts(withImages);
+        productsRef.current = withImages;
+        setProducts(withImages);
         setCart([]);
-        triggerProductsBackgroundSync(next, salesRef.current);
         return incoming.length;
       }
 
@@ -742,10 +893,14 @@ export function usePosStore(): PosStore {
       await dbPutProducts(merged);
       productsRef.current = merged;
       setProducts(merged);
-      triggerProductsBackgroundSync(merged, salesRef.current);
+
+      if (isSheetAutoActive()) {
+        const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+        syncProductsToSpreadsheet(url, merged, salesRef.current).catch(() => {});
+      }
       return incoming.length;
     },
-    [triggerProductsBackgroundSync]
+    []
   );
 
   const pullProductsFromSheet = useCallback(
@@ -761,7 +916,25 @@ export function usePosStore(): PosStore {
         setSheetSyncError(res.error ?? '読み込みに失敗しました');
         return { ok: false, count: 0, error: res.error };
       }
-      const count = await importProducts(res.products, mode);
+
+      if (mode === 'replace') {
+        await applyAuthoritativeSheetProducts(res.products);
+      } else {
+        const byKey = new Map<string, Product>();
+        for (const p of productsRef.current) {
+          byKey.set(normalizeJan(p.jan) || p.productCode || p.id, p);
+        }
+        for (const item of res.products) {
+          const key = normalizeJan(item.jan) || item.productCode || item.id;
+          const existing = byKey.get(key);
+          byKey.set(key, existing ? { ...existing, ...item, imageDataUrl: existing.imageDataUrl } : item);
+        }
+        const merged = sortProducts(Array.from(byKey.values()));
+        await dbPutProducts(merged);
+        productsRef.current = merged;
+        setProducts(merged);
+      }
+
       setSheetSyncState('synced');
       setSheetSyncError(null);
       await persistSpreadsheetMeta({
@@ -769,9 +942,9 @@ export function usePosStore(): PosStore {
         lastSyncedAt: Date.now(),
         lastSyncError: undefined,
       });
-      return { ok: true, count };
+      return { ok: true, count: res.products.length };
     },
-    [importProducts, persistSpreadsheetMeta]
+    [applyAuthoritativeSheetProducts, persistSpreadsheetMeta]
   );
 
   const sendCashCountToSheet = useCallback(

@@ -116,6 +116,7 @@ export interface SpreadsheetConfig {
   enabled: boolean;
   webAppUrl: string;
   autoSyncOnSale: boolean;
+  autoPullFromSheet?: boolean;
   spreadsheetTitle?: string;
   lastSyncedAt?: number;
   lastSyncError?: string;

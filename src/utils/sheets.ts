@@ -15,12 +15,14 @@ export interface SheetPingResult {
   spreadsheetName?: string;
   spreadsheetUrl?: string;
   sheets?: string[];
+  supportsDirectEdit?: boolean;
   error?: string;
 }
 
 export interface SheetActionResult {
   ok: boolean;
   spreadsheetName?: string;
+  products?: Product[];
   error?: string;
 }
 
@@ -32,9 +34,46 @@ function normalizeWebAppUrl(url: string): string {
   return url.trim();
 }
 
+function stripImage(product: Product): Omit<Product, 'imageDataUrl'> {
+  const { imageDataUrl: _img, ...rest } = product;
+  return rest;
+}
+
 function stripLargeImages(products: Product[]): Omit<Product, 'imageDataUrl'>[] {
-  // Exclude base64 images from GAS payload to keep sync instant and lightweight
-  return products.map(({ imageDataUrl: _img, ...rest }) => rest);
+  return products.map(stripImage);
+}
+
+export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Product[] {
+  const now = Date.now();
+  return rawList.map((raw, idx) => {
+    const countryName = raw.countryName || '世界の生産地';
+    const preset = getCountryPreset(raw.countryCode || '', countryName);
+    const group = raw.group || 'その他';
+    const badges = (raw.badges || []).filter((b): b is CertificationBadgeId =>
+      VALID_BADGES.has(b)
+    );
+    return {
+      id: raw.id || `sheet-${Date.now()}-${idx}`,
+      jan: normalizeJan(raw.jan || ''),
+      productCode: raw.productCode ? String(raw.productCode).trim() : undefined,
+      company: raw.company || 'その他',
+      group,
+      variant: raw.variant || '',
+      name: raw.name || '名称未設定',
+      price: Math.max(0, Math.round(Number(raw.price) || 0)),
+      initialStock: Math.max(0, Math.round(Number(raw.initialStock) || 0)),
+      stock: Math.max(0, Math.round(Number(raw.stock) || 0)),
+      category: group.includes('チョコ') ? 'チョコレート' : group,
+      countryCode: preset.code,
+      countryName,
+      region: raw.region || preset.region,
+      story:
+        raw.story ||
+        `${countryName}の生産者さんが丁寧に作ったフェアトレード商品です。`,
+      badges: badges.length > 0 ? badges : ['fairtrade'],
+      updatedAt: now,
+    };
+  });
 }
 
 async function postToGas(
@@ -47,7 +86,6 @@ async function postToGas(
   }
 
   try {
-    // Use text/plain so browsers skip CORS preflight against Apps Script
     const res = await fetch(url, {
       method: 'POST',
       redirect: 'follow',
@@ -59,8 +97,20 @@ async function postToGas(
 
     const text = await res.text();
     try {
-      const json = JSON.parse(text) as SheetActionResult;
-      return json;
+      const json = JSON.parse(text) as {
+        ok: boolean;
+        spreadsheetName?: string;
+        products?: Array<Partial<Product>>;
+        error?: string;
+      };
+      return {
+        ok: json.ok,
+        spreadsheetName: json.spreadsheetName,
+        products: Array.isArray(json.products)
+          ? normalizeSheetProducts(json.products)
+          : undefined,
+        error: json.error,
+      };
     } catch {
       if (!res.ok) {
         return { ok: false, error: `HTTP ${res.status}: GASへの送信に失敗しました。` };
@@ -94,8 +144,7 @@ export async function pingSpreadsheet(webAppUrl: string): Promise<SheetPingResul
       redirect: 'follow',
     });
     const text = await res.text();
-    const json = JSON.parse(text) as SheetPingResult;
-    return json;
+    return JSON.parse(text) as SheetPingResult;
   } catch (err) {
     return {
       ok: false,
@@ -135,15 +184,38 @@ export async function recordSaleToSpreadsheet(
 
 export async function cancelSaleToSpreadsheet(
   webAppUrl: string,
-  saleId: string,
+  sale: SaleRecord,
   products: Product[],
   sales: SaleRecord[]
 ): Promise<SheetActionResult> {
   return postToGas(webAppUrl, {
     action: 'cancelSale',
-    saleId,
+    saleId: sale.id,
+    sale,
     products: stripLargeImages(products),
     sales,
+  });
+}
+
+export async function upsertProductToSpreadsheet(
+  webAppUrl: string,
+  product: Product
+): Promise<SheetActionResult> {
+  return postToGas(webAppUrl, {
+    action: 'upsertProduct',
+    product: stripImage(product),
+  });
+}
+
+export async function deleteProductFromSpreadsheet(
+  webAppUrl: string,
+  product: Pick<Product, 'id' | 'jan' | 'productCode'>
+): Promise<SheetActionResult> {
+  return postToGas(webAppUrl, {
+    action: 'deleteProduct',
+    productId: product.id,
+    jan: product.jan,
+    productCode: product.productCode,
   });
 }
 
@@ -201,38 +273,11 @@ export async function pullProductsFromSpreadsheet(webAppUrl: string): Promise<{
       };
     }
 
-    const now = Date.now();
-    const products: Product[] = json.products.map((raw, idx) => {
-      const countryName = raw.countryName || '世界の生産地';
-      const preset = getCountryPreset(raw.countryCode || '', countryName);
-      const group = raw.group || 'その他';
-      const badges = (raw.badges || []).filter((b): b is CertificationBadgeId =>
-        VALID_BADGES.has(b)
-      );
-      return {
-        id: raw.id || `sheet-${Date.now()}-${idx}`,
-        jan: normalizeJan(raw.jan || ''),
-        productCode: raw.productCode ? String(raw.productCode).trim() : undefined,
-        company: raw.company || 'その他',
-        group,
-        variant: raw.variant || '',
-        name: raw.name || '名称未設定',
-        price: Math.max(0, Math.round(Number(raw.price) || 0)),
-        initialStock: Math.max(0, Math.round(Number(raw.initialStock) || 0)),
-        stock: Math.max(0, Math.round(Number(raw.stock) || 0)),
-        category: group.includes('チョコ') ? 'チョコレート' : group,
-        countryCode: preset.code,
-        countryName,
-        region: raw.region || preset.region,
-        story:
-          raw.story ||
-          `${countryName}の生産者さんが丁寧に作ったフェアトレード商品です。`,
-        badges: badges.length > 0 ? badges : ['fairtrade'],
-        updatedAt: now,
-      };
-    });
-
-    return { ok: true, products, spreadsheetName: json.spreadsheetName };
+    return {
+      ok: true,
+      products: normalizeSheetProducts(json.products),
+      spreadsheetName: json.spreadsheetName,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -285,35 +330,7 @@ export async function fetchDashboardFromSpreadsheet(webAppUrl: string): Promise<
       };
     }
 
-    const now = Date.now();
-    const products: Product[] = (json.products ?? []).map((raw, idx) => {
-      const countryName = raw.countryName || '世界の生産地';
-      const preset = getCountryPreset(raw.countryCode || '', countryName);
-      const group = raw.group || 'その他';
-      const badges = (raw.badges || []).filter((b): b is CertificationBadgeId =>
-        VALID_BADGES.has(b)
-      );
-      return {
-        id: raw.id || `sheet-${idx}`,
-        jan: normalizeJan(raw.jan || ''),
-        productCode: raw.productCode ? String(raw.productCode).trim() : undefined,
-        company: raw.company || 'その他',
-        group,
-        variant: raw.variant || '',
-        name: raw.name || '名称未設定',
-        price: Math.max(0, Math.round(Number(raw.price) || 0)),
-        initialStock: Math.max(0, Math.round(Number(raw.initialStock) || 0)),
-        stock: Math.max(0, Math.round(Number(raw.stock) || 0)),
-        category: group.includes('チョコ') ? 'チョコレート' : group,
-        countryCode: preset.code,
-        countryName,
-        region: raw.region || preset.region,
-        story: raw.story || '',
-        badges: badges.length > 0 ? badges : ['fairtrade'],
-        updatedAt: now,
-      };
-    });
-
+    const products = normalizeSheetProducts(json.products ?? []);
     const sales: SaleRecord[] = Array.isArray(json.sales) ? json.sales : [];
     return {
       ok: true,

@@ -203,6 +203,7 @@ export const DEFAULT_SETTINGS: BazaarSettings = {
     enabled: false,
     webAppUrl: '',
     autoSyncOnSale: true,
+    autoPullFromSheet: true,
   },
 };
 

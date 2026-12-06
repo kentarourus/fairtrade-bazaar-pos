@@ -20,6 +20,7 @@ import {
   parsePairingInput,
   PosSyncClient,
   type ClientStatus,
+  type TransportKind,
 } from '../utils/sync';
 import { normalizeJan } from '../utils/jan';
 import { playBeepError, playBeepOk, unlockAudio } from '../utils/sound';
@@ -44,8 +45,9 @@ export function ScannerView({
   const [qrPairMode, setQrPairMode] = useState(false);
 
   const [status, setStatus] = useState<ClientStatus>('disconnected');
-  const [transport, setTransport] = useState<'peer' | 'local' | undefined>(undefined);
+  const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [statusError, setStatusError] = useState<string | undefined>(undefined);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const [hostSummary, setHostSummary] = useState<{
     bazaarName: string;
@@ -115,7 +117,7 @@ export function ScannerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom]);
+  }, [activeRoom, reconnectNonce]);
 
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,7 +203,9 @@ export function ScannerView({
             {status === 'connected'
               ? transport === 'local'
                 ? '接続済(同一PC)'
-                : '接続済'
+                : transport === 'peer'
+                ? '接続済(P2P)'
+                : '接続済(HTTPS)'
               : status === 'connecting'
               ? '接続中'
               : '未接続'}
@@ -327,19 +331,36 @@ export function ScannerView({
               </div>
             )}
 
-            {/* Main JAN Camera Scanner */}
-            <BarcodeScanner
-              mode="jan"
-              active={status === 'connected'}
-              cooldownMs={1400}
-              onDetected={handleJanDetected}
-              flashState={flashState}
-              overlayMessage={
-                status === 'connected'
-                  ? '商品のJANバーコードを横向きにかざしてください'
-                  : '親機レジへの接続を待機中...'
-              }
-            />
+            {/* Main JAN Camera Scanner (show clear status card while connecting) */}
+            {status === 'connected' ? (
+              <BarcodeScanner
+                mode="jan"
+                active
+                cooldownMs={1400}
+                onDetected={handleJanDetected}
+                flashState={flashState}
+                overlayMessage="商品のJANバーコードを横向きにかざしてください"
+              />
+            ) : (
+              <div className="flex aspect-[16/10] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
+                <Wifi className="h-9 w-9 animate-pulse text-emerald-400" />
+                <div>
+                  <div className="text-sm font-black text-white">
+                    親機レジ（ルーム {activeRoom}）へ接続中...
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                    親機側で「連携親機で起動」または「端末連携ON」のレジ画面を開いたままにしてください。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReconnectNonce((n) => n + 1)}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+                >
+                  今すぐ再接続
+                </button>
+              </div>
+            )}
 
             {/* High-Contrast Result Banner */}
             <div

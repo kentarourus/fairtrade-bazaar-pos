@@ -8,6 +8,10 @@ import type {
 
 const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'ftbpos-';
+const RELAY_BASE = 'https://ntfy.sh';
+const RELAY_PREFIX = 'ftbpos26';
+
+export type TransportKind = 'relay' | 'peer' | 'local';
 
 export function generateRoomCode(length = 6): string {
   let code = '';
@@ -33,7 +37,9 @@ export function buildPairingUrl(role: 'scanner' | 'customer', roomCode: string):
   return url.toString();
 }
 
-export function parsePairingInput(raw: string): { room: string; mode?: 'scanner' | 'customer' } | null {
+export function parsePairingInput(
+  raw: string
+): { room: string; mode?: 'scanner' | 'customer' } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
@@ -47,7 +53,7 @@ export function parsePairingInput(raw: string): { room: string; mode?: 'scanner'
       };
     }
   } catch {
-    // Plain room code string
+    // Plain room code
   }
   const clean = normalizeRoomCode(trimmed);
   if (clean.length >= 4) {
@@ -55,6 +61,102 @@ export function parsePairingInput(raw: string): { room: string; mode?: 'scanner'
   }
   return null;
 }
+
+interface WireEnvelope {
+  msgId: string;
+  senderId: string;
+  target: 'host' | 'clients';
+  targetClientId?: string;
+  payload: SyncMessage;
+}
+
+function makeMsgId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Compact CustomerDisplayState for HTTPS relay (under 3.8KB limit).
+ * Strips large base64 images (CustomerView hydrates images from local DB or P2P when available).
+ */
+function compactStateForRelay(state: CustomerDisplayState): CustomerDisplayState {
+  const stripImg = <T extends { imageDataUrl?: string }>(obj: T): T => ({
+    ...obj,
+    imageDataUrl:
+      obj.imageDataUrl && obj.imageDataUrl.length < 220 ? obj.imageDataUrl : undefined,
+  });
+
+  return {
+    ...state,
+    cart: state.cart.slice(0, 20).map((c) => ({
+      ...stripImg(c),
+      story: c.story.slice(0, 90),
+    })),
+    spotlightProduct: state.spotlightProduct
+      ? {
+          ...stripImg(state.spotlightProduct),
+          story: state.spotlightProduct.story.slice(0, 180),
+        }
+      : null,
+    showcaseProducts: state.showcaseProducts.slice(0, 6).map((p) => ({
+      ...stripImg(p),
+      story: p.story.slice(0, 110),
+    })),
+  };
+}
+
+async function publishToRelay(topic: string, envelope: WireEnvelope): Promise<boolean> {
+  try {
+    let body = JSON.stringify(envelope);
+    // Keep safely under ntfy.sh 4KB message cap
+    if (body.length > 3700 && envelope.payload.type === 'CUSTOMER_STATE') {
+      const ultraCompact: WireEnvelope = {
+        ...envelope,
+        payload: {
+          type: 'CUSTOMER_STATE',
+          state: {
+            ...compactStateForRelay(envelope.payload.state),
+            showcaseProducts: [],
+          },
+        },
+      };
+      body = JSON.stringify(ultraCompact);
+    }
+    const res = await fetch(`${RELAY_BASE}/${topic}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function createDeduper() {
+  const seen = new Set<string>();
+  const queue: string[] = [];
+  return (msgId: string | undefined): boolean => {
+    if (!msgId) return false;
+    if (seen.has(msgId)) return true;
+    seen.add(msgId);
+    queue.push(msgId);
+    if (queue.length > 250) {
+      const oldest = queue.shift();
+      if (oldest) seen.delete(oldest);
+    }
+    return false;
+  };
+}
+
+const PEER_ICE_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
 
 export type HostStatus = 'offline' | 'starting' | 'ready' | 'error';
 
@@ -70,18 +172,12 @@ export interface SyncHostCallbacks {
   getLatestCustomerState: () => CustomerDisplayState;
 }
 
-interface BroadcastEnvelope {
-  senderId: string;
-  target: 'host' | 'clients';
-  targetClientId?: string;
-  payload: SyncMessage;
-}
-
 /**
  * Host controller running on the Main Register.
- * Supports BOTH:
- *  - WebRTC P2P (PeerJS) for cross-device sync (Phone + Windows Tablet + Chromebook)
- *  - BroadcastChannel for zero-latency same-browser multi-tab testing / dual-monitor setup
+ * Runs 3 transports simultaneously for 100% reliability on phones, tablets & Chromebooks:
+ *  1. HTTPS 443 Real-time Relay (ntfy.sh SSE + POST) — works across 4G/5G & restricted school Wi-Fi
+ *  2. WebRTC P2P (PeerJS) — carries full product photos directly when LAN/NAT allows
+ *  3. BroadcastChannel — zero-latency same-browser multi-tab testing
  */
 export class PosSyncHost {
   private roomCode: string;
@@ -90,8 +186,20 @@ export class PosSyncHost {
   private connections = new Map<string, DataConnection>();
   private devices = new Map<string, ConnectedDevice>();
   private channel: BroadcastChannel | null = null;
+  private relayEventSource: EventSource | null = null;
+  private relayReady = false;
+  private peerReady = false;
   private hostInstanceId = `host-${Math.random().toString(36).slice(2, 9)}`;
+  private isDuplicate = createDeduper();
   private destroyed = false;
+
+  private get u2hTopic(): string {
+    return `${RELAY_PREFIX}-u2h-${this.roomCode.toLowerCase()}`;
+  }
+
+  private get h2uTopic(): string {
+    return `${RELAY_PREFIX}-h2u-${this.roomCode.toLowerCase()}`;
+  }
 
   constructor(roomCode: string, callbacks: SyncHostCallbacks) {
     this.roomCode = normalizeRoomCode(roomCode);
@@ -102,27 +210,91 @@ export class PosSyncHost {
     if (this.destroyed) return;
     this.callbacks.onStatusChange('starting');
 
-    // 1. Always start local BroadcastChannel for instant same-browser multi-tab sync
+    // 1. Local BroadcastChannel (instant same-browser sync)
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`ftbpos-room-${this.roomCode}`);
-      this.channel.onmessage = (ev: MessageEvent<BroadcastEnvelope>) => {
+      this.channel.onmessage = (ev: MessageEvent<WireEnvelope>) => {
         const env = ev.data;
         if (!env || env.senderId === this.hostInstanceId || env.target !== 'host') return;
-        this.handleIncomingMessage(env.senderId, env.payload, 'local');
+        this.handleEnvelope(env, 'local');
       };
     }
 
-    // 2. Start PeerJS WebRTC Host for cross-device sync
+    // 2. Primary Cross-Device Transport: HTTPS 443 SSE Relay (works on all mobile & school networks!)
+    this.startRelayListener();
+
+    // 3. Secondary P2P Transport: PeerJS WebRTC (optional upgrade for full photo sync)
+    this.startPeerHost();
+  }
+
+  private updateCombinedStatus(err?: string): void {
+    if (this.destroyed) return;
+    if (this.relayReady || this.peerReady) {
+      this.callbacks.onStatusChange('ready');
+    } else if (err) {
+      this.callbacks.onStatusChange('error', err);
+    }
+  }
+
+  private startRelayListener(): void {
+    if (this.destroyed || typeof EventSource === 'undefined') return;
+    try {
+      const es = new EventSource(`${RELAY_BASE}/${this.u2hTopic}/sse`);
+      this.relayEventSource = es;
+
+      es.addEventListener('open', () => {
+        if (this.destroyed) return;
+        this.relayReady = true;
+        this.updateCombinedStatus();
+      });
+
+      es.onmessage = (ev) => {
+        if (this.destroyed) return;
+        try {
+          const outer = JSON.parse(ev.data) as { event?: string; message?: string };
+          if (outer.event === 'open') {
+            this.relayReady = true;
+            this.updateCombinedStatus();
+            return;
+          }
+          if (outer.event !== 'message' || !outer.message) return;
+          const env = JSON.parse(outer.message) as WireEnvelope;
+          if (!env || env.senderId === this.hostInstanceId || env.target !== 'host') return;
+          this.handleEnvelope(env, 'relay');
+        } catch {
+          // ignore keepalive or malformed frame
+        }
+      };
+
+      es.onerror = () => {
+        if (this.destroyed) return;
+        // EventSource auto-reconnects; only surface warning if peer isn't ready either
+        if (!this.relayReady && !this.peerReady) {
+          this.callbacks.onStatusChange(
+            'starting',
+            'HTTPSリレーへ再接続中...（単独レジ・同一PC別タブはそのまま利用可能）'
+          );
+        }
+      };
+    } catch {
+      // fallback to peer/local
+    }
+  }
+
+  private startPeerHost(): void {
+    if (this.destroyed) return;
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
     try {
       const peer = new Peer(peerId, {
         debug: 0,
+        config: PEER_ICE_CONFIG,
       });
       this.peer = peer;
 
       peer.on('open', () => {
         if (this.destroyed) return;
-        this.callbacks.onStatusChange('ready');
+        this.peerReady = true;
+        this.updateCombinedStatus();
       });
 
       peer.on('connection', (conn) => {
@@ -135,7 +307,6 @@ export class PosSyncHost {
 
       peer.on('disconnected', () => {
         if (this.destroyed) return;
-        // Attempt gentle reconnect to signaling server
         try {
           peer.reconnect();
         } catch {
@@ -143,29 +314,14 @@ export class PosSyncHost {
         }
       });
 
-      peer.on('error', (err) => {
-        if (this.destroyed) return;
-        const type = (err as { type?: string })?.type;
-        if (type === 'unavailable-id') {
-          this.callbacks.onStatusChange(
-            'error',
-            'このルームコードは別の端末で使用中です。「コード再発行」を押してください。'
-          );
-        } else if (type === 'network' || type === 'server-error') {
-          // Even if cloud signaling fails, local BroadcastChannel still works!
-          this.callbacks.onStatusChange(
-            'error',
-            'インターネット連携サーバーに接続できません（単独レジ・同一PC別タブ連携は引き続き利用可能です）。'
-          );
-        } else {
-          this.callbacks.onStatusChange('error', `連携エラー: ${err.message || type || '不明'}`);
+      peer.on('error', () => {
+        // Silently tolerate PeerJS errors when HTTPS relay is already active!
+        if (!this.relayReady && !this.destroyed) {
+          this.updateCombinedStatus();
         }
       });
-    } catch (err) {
-      this.callbacks.onStatusChange(
-        'error',
-        err instanceof Error ? err.message : '連携機能の起動に失敗しました'
-      );
+    } catch {
+      // Relay still handles connectivity
     }
   }
 
@@ -173,34 +329,48 @@ export class PosSyncHost {
     this.connections.set(conn.peer, conn);
 
     conn.on('open', () => {
-      // Send initial state right away
-      this.sendToPeer(conn.peer, {
-        type: 'CUSTOMER_STATE',
-        state: this.callbacks.getLatestCustomerState(),
+      this.sendViaPeer(conn.peer, {
+        msgId: makeMsgId(),
+        senderId: this.hostInstanceId,
+        target: 'clients',
+        targetClientId: conn.peer,
+        payload: {
+          type: 'CUSTOMER_STATE',
+          state: this.callbacks.getLatestCustomerState(),
+        },
       });
     });
 
     conn.on('data', (raw) => {
       if (!raw || typeof raw !== 'object') return;
-      this.handleIncomingMessage(conn.peer, raw as SyncMessage, 'peer');
+      const maybeEnv = raw as Partial<WireEnvelope>;
+      if (maybeEnv.payload && maybeEnv.senderId) {
+        this.handleEnvelope(maybeEnv as WireEnvelope, 'peer');
+      } else {
+        this.handleEnvelope(
+          {
+            msgId: makeMsgId(),
+            senderId: conn.peer,
+            target: 'host',
+            payload: raw as SyncMessage,
+          },
+          'peer'
+        );
+      }
     });
 
     const cleanup = () => {
       this.connections.delete(conn.peer);
-      if (this.devices.delete(conn.peer)) {
-        this.emitDevices();
-      }
     };
-
     conn.on('close', cleanup);
     conn.on('error', cleanup);
   }
 
-  private handleIncomingMessage(
-    senderId: string,
-    msg: SyncMessage,
-    transport: 'peer' | 'local'
-  ): void {
+  private handleEnvelope(env: WireEnvelope, transport: TransportKind): void {
+    if (this.isDuplicate(env.msgId)) return;
+    const msg = env.payload;
+    const senderId = env.senderId;
+
     switch (msg.type) {
       case 'HELLO': {
         this.devices.set(senderId, {
@@ -208,17 +378,17 @@ export class PosSyncHost {
           role: msg.role,
           deviceName: msg.deviceName,
           connectedAt: Date.now(),
-          transport,
+          transport: transport === 'local' ? 'local' : 'peer',
         });
         this.emitDevices();
-        this.sendToClient(senderId, transport, {
+        this.replyToClient(senderId, transport, {
           type: 'CUSTOMER_STATE',
           state: this.callbacks.getLatestCustomerState(),
         });
         break;
       }
       case 'REQUEST_STATE': {
-        this.sendToClient(senderId, transport, {
+        this.replyToClient(senderId, transport, {
           type: 'CUSTOMER_STATE',
           state: this.callbacks.getLatestCustomerState(),
         });
@@ -226,7 +396,7 @@ export class PosSyncHost {
       }
       case 'SCAN_BARCODE': {
         this.callbacks.onRemoteScan(msg.jan, msg.requestId, msg.deviceName, (feedback) => {
-          this.sendToClient(senderId, transport, {
+          this.replyToClient(senderId, transport, {
             type: 'SCAN_RESULT',
             requestId: msg.requestId,
             feedback,
@@ -235,52 +405,80 @@ export class PosSyncHost {
         break;
       }
       case 'PING': {
-        this.sendToClient(senderId, transport, { type: 'PONG', ts: msg.ts });
+        this.replyToClient(senderId, transport, { type: 'PONG', ts: msg.ts });
         break;
       }
     }
   }
 
-  private sendToPeer(peerId: string, msg: SyncMessage): void {
+  private sendViaPeer(peerId: string, env: WireEnvelope): void {
     const conn = this.connections.get(peerId);
     if (conn && conn.open) {
       try {
-        conn.send(msg);
+        conn.send(env);
       } catch {
-        // ignore broken pipe
+        // ignore
       }
     }
   }
 
-  private sendToClient(clientId: string, transport: 'peer' | 'local', msg: SyncMessage): void {
-    if (transport === 'local') {
-      this.channel?.postMessage({
-        senderId: this.hostInstanceId,
-        target: 'clients',
-        targetClientId: clientId,
-        payload: msg,
-      } satisfies BroadcastEnvelope);
-    } else {
-      this.sendToPeer(clientId, msg);
+  private replyToClient(clientId: string, preferred: TransportKind, msg: SyncMessage): void {
+    const env: WireEnvelope = {
+      msgId: makeMsgId(),
+      senderId: this.hostInstanceId,
+      target: 'clients',
+      targetClientId: clientId,
+      payload: msg,
+    };
+
+    if (preferred === 'local') {
+      this.channel?.postMessage(env);
+      return;
     }
+
+    // Send via peer if open, and always send via HTTPS relay as guaranteed delivery
+    this.sendViaPeer(clientId, env);
+
+    const relayEnv: WireEnvelope =
+      msg.type === 'CUSTOMER_STATE'
+        ? { ...env, payload: { type: 'CUSTOMER_STATE', state: compactStateForRelay(msg.state) } }
+        : env;
+    publishToRelay(this.h2uTopic, relayEnv);
   }
 
   broadcastCustomerState(state: CustomerDisplayState): void {
-    const msg: SyncMessage = { type: 'CUSTOMER_STATE', state };
+    const msgId = makeMsgId();
+    const fullEnv: WireEnvelope = {
+      msgId,
+      senderId: this.hostInstanceId,
+      target: 'clients',
+      payload: { type: 'CUSTOMER_STATE', state },
+    };
+
+    // 1. Local BroadcastChannel (full state incl. images)
+    this.channel?.postMessage(fullEnv);
+
+    // 2. PeerJS P2P connections (full state incl. images)
     for (const conn of this.connections.values()) {
       if (conn.open) {
         try {
-          conn.send(msg);
+          conn.send(fullEnv);
         } catch {
           // ignore
         }
       }
     }
-    this.channel?.postMessage({
-      senderId: this.hostInstanceId,
-      target: 'clients',
-      payload: msg,
-    } satisfies BroadcastEnvelope);
+
+    // 3. HTTPS Relay (compact state for guaranteed cross-network delivery)
+    if (this.relayReady) {
+      const compactEnv: WireEnvelope = {
+        msgId,
+        senderId: this.hostInstanceId,
+        target: 'clients',
+        payload: { type: 'CUSTOMER_STATE', state: compactStateForRelay(state) },
+      };
+      publishToRelay(this.h2uTopic, compactEnv);
+    }
   }
 
   private emitDevices(): void {
@@ -289,6 +487,13 @@ export class PosSyncHost {
 
   stop(): void {
     this.destroyed = true;
+    this.relayReady = false;
+    this.peerReady = false;
+
+    if (this.relayEventSource) {
+      this.relayEventSource.close();
+      this.relayEventSource = null;
+    }
     for (const conn of this.connections.values()) {
       try {
         conn.close();
@@ -321,7 +526,7 @@ export type ClientStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
 export interface SyncClientCallbacks {
   onStatusChange: (
     status: ClientStatus,
-    transport?: 'peer' | 'local',
+    transport?: TransportKind,
     error?: string
   ) => void;
   onCustomerState?: (state: CustomerDisplayState) => void;
@@ -330,8 +535,8 @@ export interface SyncClientCallbacks {
 
 /**
  * Client controller running on Handheld Scanner (Phone) or Customer Display (Chromebook).
- * Automatically attempts BOTH local BroadcastChannel (for same-browser tab sync)
- * and PeerJS WebRTC P2P (for cross-device sync over Wi-Fi/internet).
+ * Connects immediately over HTTPS 443 Relay (works on iPhone/Android 4G/5G & school Wi-Fi)
+ * while also supporting BroadcastChannel (same-PC tabs) and PeerJS P2P upgrade.
  */
 export class PosSyncClient {
   private roomCode: string;
@@ -342,10 +547,21 @@ export class PosSyncClient {
   private peer: Peer | null = null;
   private conn: DataConnection | null = null;
   private channel: BroadcastChannel | null = null;
+  private relayEventSource: EventSource | null = null;
   private clientId = `client-${Math.random().toString(36).slice(2, 9)}`;
-  private activeTransport: 'peer' | 'local' | null = null;
+  private activeTransport: TransportKind | null = null;
+  private isDuplicate = createDeduper();
   private destroyed = false;
-  private reconnectTimer: number | null = null;
+  private helloRetryTimer: number | null = null;
+  private helloAttempts = 0;
+
+  private get u2hTopic(): string {
+    return `${RELAY_PREFIX}-u2h-${this.roomCode.toLowerCase()}`;
+  }
+
+  private get h2uTopic(): string {
+    return `${RELAY_PREFIX}-h2u-${this.roomCode.toLowerCase()}`;
+  }
 
   constructor(
     roomCode: string,
@@ -363,19 +579,15 @@ export class PosSyncClient {
     if (this.destroyed) return;
     this.callbacks.onStatusChange('connecting');
 
-    // 1. Try local BroadcastChannel first (instant if host is open in another tab)
+    // 1. Local BroadcastChannel (instant same-browser multi-tab sync)
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`ftbpos-room-${this.roomCode}`);
-      this.channel.onmessage = (ev: MessageEvent<BroadcastEnvelope>) => {
+      this.channel.onmessage = (ev: MessageEvent<WireEnvelope>) => {
         const env = ev.data;
         if (!env || env.senderId === this.clientId || env.target !== 'clients') return;
         if (env.targetClientId && env.targetClientId !== this.clientId) return;
-
-        if (this.activeTransport !== 'local') {
-          this.activeTransport = 'local';
-          this.callbacks.onStatusChange('connected', 'local');
-        }
-        this.handleMessage(env.payload);
+        this.markConnected('local');
+        this.handleEnvelope(env);
       };
 
       this.postLocal({
@@ -385,112 +597,157 @@ export class PosSyncClient {
       });
     }
 
-    // 2. Also connect via PeerJS WebRTC for cross-device operation
-    this.startPeerConnection();
+    // 2. Primary Cross-Device Transport: HTTPS 443 Relay (instant & firewall-proof!)
+    this.startRelayClient();
+
+    // 3. Optional P2P Upgrade (for high-res product photo transfer on LAN)
+    this.startPeerUpgrade();
   }
 
-  private startPeerConnection(): void {
+  private markConnected(transport: TransportKind): void {
+    if (this.destroyed) return;
+    if (this.helloRetryTimer !== null) {
+      clearInterval(this.helloRetryTimer);
+      this.helloRetryTimer = null;
+    }
+    // Prefer 'local' > 'peer' > 'relay' label when multiple paths are open
+    if (
+      !this.activeTransport ||
+      transport === 'local' ||
+      (transport === 'peer' && this.activeTransport === 'relay')
+    ) {
+      this.activeTransport = transport;
+      this.callbacks.onStatusChange('connected', transport);
+    }
+  }
+
+  private startRelayClient(): void {
+    if (this.destroyed || typeof EventSource === 'undefined') return;
+    try {
+      const es = new EventSource(`${RELAY_BASE}/${this.h2uTopic}/sse`);
+      this.relayEventSource = es;
+
+      const sendHelloViaRelay = () => {
+        if (this.destroyed || this.activeTransport === 'local') return;
+        this.helloAttempts++;
+        publishToRelay(this.u2hTopic, {
+          msgId: makeMsgId(),
+          senderId: this.clientId,
+          target: 'host',
+          payload: {
+            type: 'HELLO',
+            role: this.role,
+            deviceName: this.deviceName,
+          },
+        });
+        if (this.helloAttempts >= 4 && !this.activeTransport) {
+          this.callbacks.onStatusChange(
+            'connecting',
+            undefined,
+            `ルーム「${this.roomCode}」の親機レジの応答を待っています。親機側で「連携親機（レジ画面）」が開いており、ルームコードが一致しているか確認してください。`
+          );
+        }
+      };
+
+      es.addEventListener('open', () => {
+        if (this.destroyed) return;
+        sendHelloViaRelay();
+        if (this.helloRetryTimer === null) {
+          this.helloRetryTimer = window.setInterval(() => {
+            if (!this.activeTransport && !this.destroyed) {
+              sendHelloViaRelay();
+            }
+          }, 3000);
+        }
+      });
+
+      es.onmessage = (ev) => {
+        if (this.destroyed) return;
+        try {
+          const outer = JSON.parse(ev.data) as { event?: string; message?: string };
+          if (outer.event === 'open') {
+            sendHelloViaRelay();
+            return;
+          }
+          if (outer.event !== 'message' || !outer.message) return;
+          const env = JSON.parse(outer.message) as WireEnvelope;
+          if (!env || env.senderId === this.clientId || env.target !== 'clients') return;
+          if (env.targetClientId && env.targetClientId !== this.clientId) return;
+
+          this.markConnected('relay');
+          this.handleEnvelope(env);
+        } catch {
+          // ignore non-JSON frame
+        }
+      };
+
+      es.onerror = () => {
+        if (this.destroyed || this.activeTransport) return;
+        this.callbacks.onStatusChange(
+          'connecting',
+          undefined,
+          'HTTPSリレーへ接続中...（自動で再接続します）'
+        );
+      };
+    } catch {
+      // fall through
+    }
+  }
+
+  private startPeerUpgrade(): void {
     if (this.destroyed) return;
     try {
-      const peer = new Peer({ debug: 0 });
+      const peer = new Peer({ debug: 0, config: PEER_ICE_CONFIG });
       this.peer = peer;
 
       peer.on('open', () => {
         if (this.destroyed || this.activeTransport === 'local') return;
-        this.openDataConnection();
+        const targetPeerId = `${PEER_PREFIX}${this.roomCode}`;
+        const conn = peer.connect(targetPeerId, { reliable: true });
+        this.conn = conn;
+
+        conn.on('open', () => {
+          if (this.destroyed) return;
+          this.markConnected('peer');
+          conn.send({
+            msgId: makeMsgId(),
+            senderId: this.clientId,
+            target: 'host',
+            payload: {
+              type: 'HELLO',
+              role: this.role,
+              deviceName: this.deviceName,
+            },
+          } satisfies WireEnvelope);
+        });
+
+        conn.on('data', (raw) => {
+          if (!raw || typeof raw !== 'object') return;
+          const maybeEnv = raw as Partial<WireEnvelope>;
+          if (maybeEnv.payload) {
+            this.handleEnvelope(maybeEnv as WireEnvelope);
+          } else {
+            this.handleEnvelope({
+              msgId: makeMsgId(),
+              senderId: targetPeerId,
+              target: 'clients',
+              payload: raw as SyncMessage,
+            });
+          }
+        });
       });
 
-      peer.on('error', (err) => {
-        if (this.destroyed || this.activeTransport === 'local') return;
-        const type = (err as { type?: string })?.type;
-        if (type === 'peer-unavailable') {
-          this.callbacks.onStatusChange(
-            'error',
-            undefined,
-            `ルーム「${this.roomCode}」の親機レジが見つかりません。親機で「端末連携」がONになっているか確認してください。`
-          );
-          this.scheduleReconnect();
-        } else {
-          this.callbacks.onStatusChange(
-            'error',
-            undefined,
-            `接続エラー (${type || err.message})。自動で再接続します...`
-          );
-          this.scheduleReconnect();
-        }
+      peer.on('error', () => {
+        // Ignore silent WebRTC failures because HTTPS relay handles mobile & restricted Wi-Fi!
       });
-    } catch (err) {
-      if (this.activeTransport !== 'local') {
-        this.callbacks.onStatusChange(
-          'error',
-          undefined,
-          err instanceof Error ? err.message : '接続初期化エラー'
-        );
-      }
+    } catch {
+      // ignore
     }
   }
 
-  private openDataConnection(): void {
-    if (!this.peer || this.destroyed) return;
-    const targetPeerId = `${PEER_PREFIX}${this.roomCode}`;
-    const conn = this.peer.connect(targetPeerId, { reliable: true });
-    this.conn = conn;
-
-    conn.on('open', () => {
-      if (this.destroyed) return;
-      this.activeTransport = 'peer';
-      this.callbacks.onStatusChange('connected', 'peer');
-      conn.send({
-        type: 'HELLO',
-        role: this.role,
-        deviceName: this.deviceName,
-      } satisfies SyncMessage);
-    });
-
-    conn.on('data', (raw) => {
-      if (!raw || typeof raw !== 'object') return;
-      this.handleMessage(raw as SyncMessage);
-    });
-
-    conn.on('close', () => {
-      if (this.destroyed) return;
-      if (this.activeTransport === 'peer') {
-        this.activeTransport = null;
-        this.callbacks.onStatusChange('connecting', undefined, '親機との接続が切れました。再接続中...');
-        this.scheduleReconnect();
-      }
-    });
-
-    conn.on('error', () => {
-      if (this.destroyed) return;
-      if (this.activeTransport !== 'local') {
-        this.scheduleReconnect();
-      }
-    });
-  }
-
-  private scheduleReconnect(): void {
-    if (this.destroyed || this.reconnectTimer !== null) return;
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.destroyed || this.activeTransport) return;
-      if (this.peer && !this.peer.destroyed && this.peer.open) {
-        this.openDataConnection();
-      } else {
-        if (this.peer) {
-          try {
-            this.peer.destroy();
-          } catch {
-            // ignore
-          }
-          this.peer = null;
-        }
-        this.startPeerConnection();
-      }
-    }, 3000);
-  }
-
-  private handleMessage(msg: SyncMessage): void {
+  private handleEnvelope(env: WireEnvelope): void {
+    if (this.isDuplicate(env.msgId)) return;
+    const msg = env.payload;
     if (msg.type === 'CUSTOMER_STATE') {
       this.callbacks.onCustomerState?.(msg.state);
     } else if (msg.type === 'SCAN_RESULT') {
@@ -500,46 +757,75 @@ export class PosSyncClient {
 
   private postLocal(msg: SyncMessage): void {
     this.channel?.postMessage({
+      msgId: makeMsgId(),
       senderId: this.clientId,
       target: 'host',
       payload: msg,
-    } satisfies BroadcastEnvelope);
+    } satisfies WireEnvelope);
   }
 
   sendBarcode(jan: string): string | null {
+    if (!this.activeTransport) return null;
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const msg: SyncMessage = {
-      type: 'SCAN_BARCODE',
-      jan,
-      requestId,
-      deviceName: this.deviceName,
+    const env: WireEnvelope = {
+      msgId: makeMsgId(),
+      senderId: this.clientId,
+      target: 'host',
+      payload: {
+        type: 'SCAN_BARCODE',
+        jan,
+        requestId,
+        deviceName: this.deviceName,
+      },
     };
 
     if (this.activeTransport === 'local') {
-      this.postLocal(msg);
+      this.channel?.postMessage(env);
       return requestId;
     }
+
     if (this.conn && this.conn.open) {
-      this.conn.send(msg);
-      return requestId;
+      try {
+        this.conn.send(env);
+      } catch {
+        // fallback to relay below
+      }
     }
-    return null;
+    // Always publish via HTTPS relay as guaranteed delivery (deduped on host by msgId)
+    publishToRelay(this.u2hTopic, env);
+    return requestId;
   }
 
   requestState(): void {
-    const msg: SyncMessage = { type: 'REQUEST_STATE' };
+    const env: WireEnvelope = {
+      msgId: makeMsgId(),
+      senderId: this.clientId,
+      target: 'host',
+      payload: { type: 'REQUEST_STATE' },
+    };
     if (this.activeTransport === 'local') {
-      this.postLocal(msg);
-    } else if (this.conn && this.conn.open) {
-      this.conn.send(msg);
+      this.channel?.postMessage(env);
+      return;
     }
+    if (this.conn && this.conn.open) {
+      try {
+        this.conn.send(env);
+      } catch {
+        // ignore
+      }
+    }
+    publishToRelay(this.u2hTopic, env);
   }
 
   disconnect(): void {
     this.destroyed = true;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    if (this.helloRetryTimer !== null) {
+      clearInterval(this.helloRetryTimer);
+      this.helloRetryTimer = null;
+    }
+    if (this.relayEventSource) {
+      this.relayEventSource.close();
+      this.relayEventSource = null;
     }
     if (this.conn) {
       try {

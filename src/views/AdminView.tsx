@@ -196,6 +196,9 @@ export function AdminView({
   const [sheetUrlDraft, setSheetUrlDraft] = useState(store.settings.spreadsheet.webAppUrl);
   const [sheetEnabledDraft, setSheetEnabledDraft] = useState(store.settings.spreadsheet.enabled);
   const [sheetAutoDraft, setSheetAutoDraft] = useState(store.settings.spreadsheet.autoSyncOnSale);
+  const [sheetAutoPullDraft, setSheetAutoPullDraft] = useState(
+    store.settings.spreadsheet.autoPullFromSheet !== false
+  );
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetTestMsg, setSheetTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [gasCopied, setGasCopied] = useState(false);
@@ -479,6 +482,7 @@ export function AdminView({
         enabled: sheetEnabledDraft,
         webAppUrl: sheetUrlDraft.trim(),
         autoSyncOnSale: sheetAutoDraft,
+        autoPullFromSheet: sheetAutoPullDraft,
       },
     });
     showToast('スプレッドシート連携設定を保存しました');
@@ -1304,6 +1308,7 @@ export function AdminView({
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">
                     Google Apps Script（GAS）をスプレッドシートに貼り付けるだけで、会計確定・取消・在庫変更のたびに以下の5シートがリアルタイム自動更新されます。
+                    <strong>スプレッドシートを直接編集（商品追加・価格/在庫修正・メモ列追加・数式入力）しても壊れず、15秒ごとにPOS側へも自動反映されます。</strong>
                   </p>
                 </div>
                 <span
@@ -1453,6 +1458,15 @@ export function AdminView({
                       className="h-4 w-4 accent-emerald-700"
                     />
                     会計確定・取消・在庫変更時にリアルタイム自動同期する
+                  </label>
+                  <label className="inline-flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={sheetAutoPullDraft}
+                      onChange={(e) => setSheetAutoPullDraft(e.target.checked)}
+                      className="h-4 w-4 accent-emerald-700"
+                    />
+                    スプレッドシートの直接編集を15秒ごとにPOSへ自動反映する
                   </label>
                 </div>
 

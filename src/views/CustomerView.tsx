@@ -79,7 +79,54 @@ export function CustomerView({
     };
   }, [activeRoom, previewMode]);
 
-  const displayState = previewMode ? localPreviewState : remoteState;
+  const rawState = previewMode ? localPreviewState : remoteState;
+
+  // Hydrate product photos from local catalog if compact HTTPS relay omitted large base64 images
+  const displayState = (() => {
+    if (!rawState) return null;
+    if (previewMode) return rawState;
+
+    const findLocalImg = (id?: string, jan?: string, name?: string) => {
+      const hit = localPreviewState.showcaseProducts.find(
+        (p) => (id && p.id === id) || (jan && p.jan === jan) || (name && p.name === name)
+      );
+      return hit?.imageDataUrl;
+    };
+
+    const hydratedShowcase =
+      rawState.showcaseProducts.length > 0
+        ? rawState.showcaseProducts.map((p) => ({
+            ...p,
+            imageDataUrl: p.imageDataUrl || findLocalImg(p.id, p.jan, p.name),
+          }))
+        : localPreviewState.showcaseProducts;
+
+    const hydratedSpotlight = rawState.spotlightProduct
+      ? {
+          ...rawState.spotlightProduct,
+          imageDataUrl:
+            rawState.spotlightProduct.imageDataUrl ||
+            findLocalImg(
+              rawState.spotlightProduct.id,
+              rawState.spotlightProduct.jan,
+              rawState.spotlightProduct.name
+            ),
+        }
+      : null;
+
+    const hydratedCart = rawState.cart.map((c) => ({
+      ...c,
+      imageDataUrl: c.imageDataUrl || findLocalImg(c.productId, c.jan, c.name),
+    }));
+
+    return {
+      ...rawState,
+      cart: hydratedCart,
+      spotlightProduct: hydratedSpotlight,
+      showcaseProducts: hydratedShowcase,
+    };
+  })();
+
   const showcaseList = displayState?.showcaseProducts ?? [];
 
   useEffect(() => {
