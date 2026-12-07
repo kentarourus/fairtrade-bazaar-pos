@@ -83,9 +83,10 @@ export async function dbPutProduct(product: Product): Promise<void> {
   await db.put('products', hydrateProduct(product));
 }
 
-export async function dbPutProducts(products: Product[]): Promise<void> {
+export async function dbPutProducts(products: Product[], replace = false): Promise<void> {
   const db = await getDb();
   const tx = db.transaction('products', 'readwrite');
+  if (replace) await tx.store.clear();
   for (const product of products) {
     await tx.store.put(hydrateProduct(product));
   }
@@ -125,6 +126,163 @@ export async function dbPutSales(sales: SaleRecord[]): Promise<void> {
 export async function dbClearSales(): Promise<void> {
   const db = await getDb();
   await db.clear('sales');
+}
+
+/**
+ * Atomically executes receipt numbering, stock verification & deduction,
+ * and sale persistence inside a single IndexedDB readwrite transaction.
+ */
+export async function dbCommitSaleAtomic(params: {
+  items: SaleRecord['items'];
+  totalAmount: number;
+  receivedAmount: number;
+  changeAmount: number;
+  countries: string[];
+  impactMessage: string;
+  timestamp: number;
+  businessDate: string;
+}): Promise<{ sale: SaleRecord; products: Product[] }> {
+  const db = await getDb();
+  const tx = db.transaction(['products', 'sales', 'meta'], 'readwrite');
+  const pStore = tx.objectStore('products');
+  const sStore = tx.objectStore('sales');
+  const mStore = tx.objectStore('meta');
+
+  const [allProductsRaw, existingSeq, existingSalesCount] = await Promise.all([
+    pStore.getAll(),
+    mStore.get('receiptSeq') as Promise<number | undefined>,
+    sStore.count(),
+  ]);
+
+  const allProducts = allProductsRaw.map(hydrateProduct);
+  const prodById = new Map(allProducts.map((p) => [p.id, p]));
+
+  // Aggregate requested quantity per productId (in case of duplicate lines)
+  const qtyById = new Map<string, number>();
+  for (const item of params.items) {
+    qtyById.set(item.productId, (qtyById.get(item.productId) ?? 0) + item.quantity);
+  }
+
+  for (const [productId, reqQty] of qtyById.entries()) {
+    const prod = prodById.get(productId);
+    if (!prod || prod.stock < reqQty) {
+      const name = prod?.name ?? params.items.find((i) => i.productId === productId)?.name ?? productId;
+      await tx.done;
+      throw new Error(`「${name}」の在庫が不足しています`);
+    }
+  }
+
+  const nextSeq = Math.max(existingSeq ?? 0, existingSalesCount) + 1;
+  const receiptNo = `B-${String(nextSeq).padStart(4, '0')}`;
+
+  const sale: SaleRecord = hydrateSale({
+    id: `sale-${params.timestamp}-${nextSeq}-${Math.random().toString(36).slice(2, 6)}`,
+    receiptNo,
+    timestamp: params.timestamp,
+    businessDate: params.businessDate,
+    items: params.items,
+    totalAmount: params.totalAmount,
+    receivedAmount: params.receivedAmount,
+    changeAmount: params.changeAmount,
+    status: 'completed',
+    countries: params.countries,
+    impactMessage: params.impactMessage,
+    sheetSynced: false,
+  });
+
+  const updatedProducts: Product[] = [];
+  for (const prod of allProducts) {
+    const qty = qtyById.get(prod.id);
+    if (qty) {
+      const updated: Product = {
+        ...prod,
+        stock: Math.max(0, prod.stock - qty),
+        updatedAt: params.timestamp,
+      };
+      await pStore.put(updated);
+      updatedProducts.push(updated);
+    } else {
+      updatedProducts.push(prod);
+    }
+  }
+
+  await sStore.put(sale);
+  await mStore.put(nextSeq, 'receiptSeq');
+  await tx.done;
+
+  updatedProducts.sort((a, b) => {
+    const ka = `${a.company}|${a.group}|${a.variant || a.name}`;
+    const kb = `${b.company}|${b.group}|${b.variant || b.name}`;
+    return ka.localeCompare(kb, 'ja');
+  });
+
+  return { sale, products: updatedProducts };
+}
+
+/**
+ * Atomically marks a completed sale as cancelled and restores product stock
+ * inside a single IndexedDB readwrite transaction (prevents double-cancellation).
+ */
+export async function dbCancelSaleAtomic(
+  saleId: string,
+  cancelledAt: number
+): Promise<{ sale: SaleRecord; products: Product[] } | null> {
+  const db = await getDb();
+  const tx = db.transaction(['products', 'sales'], 'readwrite');
+  const pStore = tx.objectStore('products');
+  const sStore = tx.objectStore('sales');
+
+  const existingRaw = await sStore.get(saleId);
+  if (!existingRaw) {
+    await tx.done;
+    return null;
+  }
+  const existing = hydrateSale(existingRaw);
+  if (existing.status === 'cancelled') {
+    await tx.done;
+    return null;
+  }
+
+  const updatedSale: SaleRecord = {
+    ...existing,
+    status: 'cancelled',
+    cancelledAt,
+    sheetSynced: false,
+  };
+
+  const restoreMap = new Map<string, number>();
+  for (const item of existing.items) {
+    restoreMap.set(item.productId, (restoreMap.get(item.productId) ?? 0) + item.quantity);
+  }
+
+  const allProducts = (await pStore.getAll()).map(hydrateProduct);
+  const updatedProducts: Product[] = [];
+
+  for (const prod of allProducts) {
+    const addBack = restoreMap.get(prod.id);
+    if (addBack) {
+      const updated: Product = {
+        ...prod,
+        stock: prod.stock + addBack,
+        updatedAt: cancelledAt,
+      };
+      await pStore.put(updated);
+      updatedProducts.push(updated);
+    } else {
+      updatedProducts.push(prod);
+    }
+  }
+
+  await sStore.put(updatedSale);
+  await tx.done;
+
+  updatedProducts.sort((a, b) => {
+    const ka = `${a.company}|${a.group}|${a.variant || a.name}`;
+    const kb = `${b.company}|${b.group}|${b.variant || b.name}`;
+    return ka.localeCompare(kb, 'ja');
+  });
+
+  return { sale: updatedSale, products: updatedProducts };
 }
 
 export async function dbGetSettings(): Promise<BazaarSettings> {

@@ -150,7 +150,7 @@ export interface CustomerDisplayState {
   updatedAt: number;
 }
 
-export type ScanFeedbackStatus = 'added' | 'out_of_stock' | 'stock_limit' | 'not_found';
+export type ScanFeedbackStatus = 'added' | 'checkout_busy' | 'out_of_stock' | 'stock_limit' | 'not_found';
 
 export interface ScanFeedback {
   id: string;

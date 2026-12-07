@@ -58,7 +58,7 @@ import {
   parseBackupJson,
   parseProductsCsv,
 } from '../utils/csv';
-import { GAS_SCRIPT_SOURCE, pingSpreadsheet } from '../utils/sheets';
+import { GAS_SCRIPT_SOURCE, getSheetWriteKey, saveSheetWriteKey, pingSpreadsheet } from '../utils/sheets';
 
 export type AdminTab = 'products' | 'inventory' | 'sales' | 'sheets' | 'settings';
 
@@ -193,6 +193,7 @@ export function AdminView({
 
   // Settings & Sheets drafts
   const [settingsDraft, setSettingsDraft] = useState(store.settings);
+  const [sheetKeyDraft, setSheetKeyDraft] = useState(() => getSheetWriteKey(store.settings.spreadsheet.webAppUrl));
   const [sheetUrlDraft, setSheetUrlDraft] = useState(store.settings.spreadsheet.webAppUrl);
   const [sheetEnabledDraft, setSheetEnabledDraft] = useState(store.settings.spreadsheet.enabled);
   const [sheetAutoDraft, setSheetAutoDraft] = useState(store.settings.spreadsheet.autoSyncOnSale);
@@ -476,6 +477,7 @@ export function AdminView({
 
   const handleSaveSheetConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    saveSheetWriteKey(sheetUrlDraft, sheetKeyDraft);
     await store.updateSettings({
       spreadsheet: {
         ...store.settings.spreadsheet,
@@ -492,8 +494,9 @@ export function AdminView({
     setSheetBusy(true);
     setSheetTestMsg(null);
     const url = sheetUrlDraft.trim();
-    const res = await pingSpreadsheet(url);
+    const res = await pingSpreadsheet(url, sheetKeyDraft.trim());
     if (res.ok) {
+      saveSheetWriteKey(url, sheetKeyDraft);
       await store.updateSettings({
         spreadsheet: {
           ...store.settings.spreadsheet,
@@ -1412,7 +1415,10 @@ export function AdminView({
                     <input
                       type="url"
                       value={sheetUrlDraft}
-                      onChange={(e) => setSheetUrlDraft(e.target.value)}
+                      onChange={(e) => {
+                        setSheetUrlDraft(e.target.value);
+                        setSheetKeyDraft(getSheetWriteKey(e.target.value));
+                      }}
                       placeholder="https://script.google.com/macros/s/AKfycb.../exec"
                       className="flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900"
                     />
@@ -1427,6 +1433,14 @@ export function AdminView({
                     </button>
                   </div>
                 </div>
+
+                <label className="block text-xs font-bold text-slate-700">
+                  レジ端末の書き込みキー（閲覧専用端末は空欄）
+                  <input type="password" autoComplete="off" value={sheetKeyDraft}
+                    onChange={(e) => setSheetKeyDraft(e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
+                  <span className="mt-1 block font-normal">Apps Script の「プロジェクトの設定」→「スクリプト プロパティ」に POS_WRITE_KEY を追加し、同じ値を入力してください。既存のデプロイは新しいバージョンに更新してください。</span>
+                </label>
 
                 {sheetTestMsg && (
                   <div

@@ -215,6 +215,7 @@ function doGet(e) {
           return s.getName();
         }),
         supportsDirectEdit: true,
+        requiresWriteKey: true,
         timestamp: Date.now(),
       });
     }
@@ -250,9 +251,14 @@ function doGet(e) {
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
     const raw = (e && e.postData && e.postData.contents) || '{}';
     const body = JSON.parse(raw);
+    const expectedKey = PropertiesService.getScriptProperties().getProperty('POS_WRITE_KEY');
+    if (!expectedKey || body.writeKey !== expectedKey) {
+      return jsonOutput({ ok: false, error: '書き込みキーが未設定、または一致しません。' });
+    }
+    if (body.action === 'checkWriteKey') return jsonOutput({ ok: true });
+    lock.waitLock(15000);
     const action = body.action || '';
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
@@ -262,27 +268,18 @@ function doPost(e) {
       const incomingSales = Array.isArray(body.sales) ? body.sales : [];
 
       const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
-      if (pSheet.getLastRow() <= 1) {
-        // Empty sheet: initialize with POS products
-        incomingProducts.forEach(function (p) {
-          upsertSingleProductRow_(ss, p, { onlyIfMissing: false });
-        });
-      } else {
-        // Existing sheet: only append products that don't exist in sheet yet (preserve direct sheet edits!)
-        incomingProducts.forEach(function (p) {
-          upsertSingleProductRow_(ss, p, { onlyIfMissing: true });
-        });
-      }
+      // Newly appended rows already contain this terminal's post-sale stock.
+      const existingLastRow = pSheet.getLastRow();
+      incomingProducts.forEach(function (p) {
+        upsertSingleProductRow_(ss, p, { onlyIfMissing: true });
+      });
 
       // Append any unsynced sales without overwriting manually edited sales rows
       const orderedSales = incomingSales.slice().sort(function (a, b) {
         return Number(a.timestamp || 0) - Number(b.timestamp || 0);
       });
       orderedSales.forEach(function (sale) {
-        appendSaleIfMissing_(ss, sale);
-        if (sale.status === 'cancelled') {
-          markSaleCancelled_(ss, sale.id);
-        }
+        mergeSale_(ss, sale, existingLastRow);
       });
 
       recalculateProductSalesColsFromHistory_(ss);
@@ -299,40 +296,24 @@ function doPost(e) {
       });
     }
 
-    if (action === 'recordSale') {
+    if (action === 'recordSale' || action === 'cancelSale') {
       const sale = body.sale;
-      if (sale) {
-        const inserted = appendSaleIfMissing_(ss, sale);
-        if (inserted) {
-          applyStockDeltaForSale_(ss, sale, -1);
-        }
+      if (!sale || !sale.id || !Array.isArray(sale.items) || !sale.items.length) {
+        return jsonOutput({ ok: false, error: '売上明細がありません。' });
       }
-      recalculateProductSalesColsFromHistory_(ss);
-      recalculateDerivedViews_(ss);
-
-      return jsonOutput({
-        ok: true,
-        spreadsheetName: ss.getName(),
-        receiptNo: sale ? sale.receiptNo : '',
-        products: readProductsFromSheet_(ss),
+      const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
+      const existingLastRow = pSheet.getLastRow();
+      const snapshots = body.products || [];
+      sale.items.forEach(function (item) {
+        const product = snapshots.find(function (p) { return p.id === item.productId; });
+        if (product) upsertSingleProductRow_(ss, product, { onlyIfMissing: true });
       });
-    }
-
-    if (action === 'cancelSale') {
-      const saleId = body.saleId || '';
-      if (saleId) {
-        const changed = markSaleCancelled_(ss, saleId);
-        if (changed && body.sale) {
-          applyStockDeltaForSale_(ss, body.sale, +1);
-        }
-      }
+      mergeSale_(ss, sale, existingLastRow);
       recalculateProductSalesColsFromHistory_(ss);
       recalculateDerivedViews_(ss);
-
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
-        saleId: saleId,
         products: readProductsFromSheet_(ss),
       });
     }
@@ -647,7 +628,16 @@ function deleteSingleProductRow_(ss, productId, jan, productCode) {
  * Adjusts remaining stock ONLY for items sold/cancelled in a transaction,
  * without overwriting other columns or formulas on 商品マスタ・在庫.
  */
-function applyStockDeltaForSale_(ss, sale, direction) {
+function mergeSale_(ss, sale, existingLastRow) {
+  const inserted = appendSaleIfMissing_(ss, sale);
+  if (inserted && sale.status === 'completed') {
+    applyStockDeltaForSale_(ss, sale, -1, existingLastRow);
+  } else if (!inserted && sale.status === 'cancelled' && markSaleCancelled_(ss, sale.id)) {
+    applyStockDeltaForSale_(ss, sale, 1, existingLastRow);
+  }
+}
+
+function applyStockDeltaForSale_(ss, sale, direction, existingLastRow) {
   if (!sale || !Array.isArray(sale.items)) return;
   const sheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
   const colMap = resolveColumnMap_(sheet, PRODUCT_COL_ALIASES);
@@ -660,28 +650,7 @@ function applyStockDeltaForSale_(ss, sale, direction) {
       name: item.name,
     });
 
-    if (row === -1) {
-      // Product not yet in sheet: add it gently
-      row = upsertSingleProductRow_(
-        ss,
-        {
-          id: item.productId,
-          jan: item.jan || '',
-          productCode: item.productCode || '',
-          company: item.company || 'その他',
-          group: item.group || item.category || 'その他',
-          variant: item.variant || '',
-          name: item.name || '',
-          price: Number(item.price || 0),
-          initialStock: Number(item.quantity || 0),
-          stock: Math.max(0, Number(item.quantity || 0)),
-          countryName: item.countryName || '',
-          story: '',
-          badges: ['fairtrade'],
-        },
-        { onlyIfMissing: false }
-      );
-    }
+    if (row === -1 || row > existingLastRow) return;
 
     if (colMap.stock) {
       const cell = sheet.getRange(row, colMap.stock);

@@ -14,6 +14,8 @@ import {
   resolveImpact,
 } from '../data/presets';
 import {
+  dbCommitSaleAtomic,
+  dbCancelSaleAtomic,
   dbClearProducts,
   dbClearSales,
   dbDeleteProduct,
@@ -33,6 +35,7 @@ import { normalizeJan } from '../utils/jan';
 import { playBeepError, playBeepOk, playCashRegister } from '../utils/sound';
 import { generateRoomCode } from '../utils/sync';
 import {
+  getSheetWriteKey,
   cancelSaleToSpreadsheet,
   deleteProductFromSpreadsheet,
   pullProductsFromSpreadsheet,
@@ -154,6 +157,7 @@ export function usePosStore(): PosStore {
   const [sheetSyncState, setSheetSyncState] = useState<SheetSyncState>('disabled');
   const [sheetSyncError, setSheetSyncError] = useState<string | null>(null);
 
+  const checkoutLock = useRef(false);
   const productsRef = useRef<Product[]>(products);
   const cartRef = useRef<CartItem[]>(cart);
   const settingsRef = useRef<BazaarSettings>(settings);
@@ -227,6 +231,7 @@ export function usePosStore(): PosStore {
     Boolean(
       settingsRef.current.spreadsheet.enabled &&
         settingsRef.current.spreadsheet.webAppUrl.trim() &&
+        getSheetWriteKey(settingsRef.current.spreadsheet.webAppUrl) &&
         settingsRef.current.spreadsheet.autoSyncOnSale
     );
 
@@ -237,8 +242,7 @@ export function usePosStore(): PosStore {
   const applyAuthoritativeSheetProducts = useCallback(async (sheetProducts: Product[]) => {
     if (!sheetProducts || sheetProducts.length === 0) return;
     const withImages = attachLocalImages(sheetProducts, productsRef.current);
-    await dbClearProducts();
-    await dbPutProducts(withImages);
+    await dbPutProducts(withImages, true);
     productsRef.current = withImages;
     setProducts(withImages);
   }, []);
@@ -253,10 +257,12 @@ export function usePosStore(): PosStore {
     setSheetSyncError(null);
 
     try {
+      const sentProducts = productsRef.current;
+      const sentSales = new Map(salesRef.current.map((sale) => [sale.id, sale.status]));
       const res = await syncAllToSpreadsheet(url, productsRef.current, salesRef.current);
       if (res.ok) {
         const now = Date.now();
-        const markedSales = salesRef.current.map((s) => ({
+        const markedSales = salesRef.current.map((s) => sentSales.get(s.id) !== s.status ? s : ({
           ...s,
           sheetSynced: true,
           sheetSyncedAt: s.sheetSyncedAt ?? now,
@@ -266,7 +272,7 @@ export function usePosStore(): PosStore {
         setSales(markedSales);
 
         // Reflect any direct spreadsheet edits back into POS (non-destructive)
-        if (res.products && res.products.length > 0) {
+        if (res.products?.length && productsRef.current === sentProducts && !checkoutLock.current) {
           await applyAuthoritativeSheetProducts(res.products);
         }
 
@@ -320,12 +326,13 @@ export function usePosStore(): PosStore {
 
       // If local unsynced sales exist, push them first so stock never rolls back
       if (salesRef.current.some((s) => !s.sheetSynced)) {
-        await syncAllToSheet();
+        if (isSheetAutoActive()) await syncAllToSheet();
         return;
       }
 
+      const startingProducts = productsRef.current;
       const res = await pullProductsFromSpreadsheet(url);
-      if (res.ok && res.products.length > 0 && writeInFlightRef.current === 0) {
+      if (res.ok && res.products.length > 0 && writeInFlightRef.current === 0 && !checkoutLock.current && productsRef.current === startingProducts) {
         await applyAuthoritativeSheetProducts(res.products);
         setSheetSyncState('synced');
         setSheetSyncError(null);
@@ -346,6 +353,17 @@ export function usePosStore(): PosStore {
   const addProductCore = useCallback(
     (product: Product | undefined, codeForMsg: string, playSound = true): ScanFeedback => {
       const soundOn = playSound && settingsRef.current.soundEnabled;
+
+      if (checkoutLock.current) {
+        const feedback: ScanFeedback = {
+          id: crypto.randomUUID(), jan: codeForMsg, status: 'checkout_busy',
+          message: '会計を確定中です。完了後にもう一度読み取ってください。',
+          timestamp: Date.now(),
+        };
+        setLastFeedback(feedback);
+        playBeepError(soundOn);
+        return feedback;
+      }
 
       if (!product) {
         playBeepError(soundOn);
@@ -547,10 +565,6 @@ export function usePosStore(): PosStore {
       }
 
       const now = Date.now();
-      const seq = ((await dbGetMeta<number>('receiptSeq')) ?? salesRef.current.length) + 1;
-      await dbSetMeta('receiptSeq', seq);
-      const receiptNo = `B-${String(seq).padStart(4, '0')}`;
-
       const countries = Array.from(new Set(currentCart.map((c) => c.countryName).filter(Boolean)));
       const impact = resolveImpact(total, countries, settingsRef.current.impactTiers);
 
@@ -572,35 +586,25 @@ export function usePosStore(): PosStore {
         };
       });
 
-      const record: SaleRecord = {
-        id: `sale-${now}-${Math.random().toString(36).slice(2, 6)}`,
-        receiptNo,
-        timestamp: now,
-        businessDate: getBusinessDateString(now),
-        items: saleItems,
-        totalAmount: total,
-        receivedAmount,
-        changeAmount: receivedAmount - total,
-        status: 'completed',
-        countries,
-        impactMessage: `${impact.countryLine} ${impact.message}`,
-        sheetSynced: false,
-      };
-
-      const qtyById = new Map(currentCart.map((c) => [c.productId, c.quantity]));
-      const updatedProducts = currentProducts.map((p) => {
-        const qty = qtyById.get(p.id);
-        if (!qty) return p;
-        return {
-          ...p,
-          stock: Math.max(0, p.stock - qty),
-          updatedAt: now,
-        };
-      });
-
+      if (checkoutLock.current) throw new Error('会計を確定中です');
+      checkoutLock.current = true;
+      let committed;
+      try {
+        committed = await dbCommitSaleAtomic({
+          timestamp: now,
+          businessDate: getBusinessDateString(now),
+          items: saleItems,
+          totalAmount: total,
+          receivedAmount,
+          changeAmount: receivedAmount - total,
+          countries,
+          impactMessage: `${impact.countryLine} ${impact.message}`,
+        });
+      } finally {
+        checkoutLock.current = false;
+      }
+      const { sale: record, products: updatedProducts } = committed;
       const nextSales = [record, ...salesRef.current];
-      await Promise.all([dbPutSale(record), dbPutProducts(updatedProducts)]);
-
       productsRef.current = updatedProducts;
       salesRef.current = nextSales;
       cartRef.current = [];
@@ -618,6 +622,7 @@ export function usePosStore(): PosStore {
         setSheetSyncState('syncing');
         recordSaleToSpreadsheet(url, record, updatedProducts, nextSales)
           .then(async (res) => {
+            if (res.ok && salesRef.current.find((s) => s.id === record.id)?.status !== 'completed') return;
             if (res.ok) {
               const syncedAt = Date.now();
               const syncedRecord: SaleRecord = {
@@ -631,7 +636,7 @@ export function usePosStore(): PosStore {
               );
               setSales(salesRef.current);
 
-              if (res.products && res.products.length > 0 && writeInFlightRef.current <= 1) {
+              if (res.products && res.products.length > 0 && productsRef.current === updatedProducts && !checkoutLock.current && writeInFlightRef.current <= 1) {
                 await applyAuthoritativeSheetProducts(res.products);
               }
 
@@ -661,35 +666,10 @@ export function usePosStore(): PosStore {
 
   const cancelSale = useCallback(
     async (saleId: string) => {
-      const target = salesRef.current.find((s) => s.id === saleId);
-      if (!target || target.status === 'cancelled') return;
-
-      const now = Date.now();
-      const updatedSale: SaleRecord = {
-        ...target,
-        status: 'cancelled',
-        cancelledAt: now,
-        sheetSynced: false,
-      };
-
-      const restoreMap = new Map<string, number>();
-      for (const item of target.items) {
-        restoreMap.set(item.productId, (restoreMap.get(item.productId) ?? 0) + item.quantity);
-      }
-
-      const updatedProducts = productsRef.current.map((p) => {
-        const addBack = restoreMap.get(p.id);
-        if (!addBack) return p;
-        return {
-          ...p,
-          stock: p.stock + addBack,
-          updatedAt: now,
-        };
-      });
-
-      const nextSales = salesRef.current.map((s) => (s.id === saleId ? updatedSale : s));
-      await Promise.all([dbPutSale(updatedSale), dbPutProducts(updatedProducts)]);
-
+      const result = await dbCancelSaleAtomic(saleId, Date.now());
+      if (!result) return;
+      const { sale: updatedSale, products: updatedProducts } = result;
+      const nextSales = salesRef.current.map((s) => s.id === saleId ? updatedSale : s);
       productsRef.current = updatedProducts;
       salesRef.current = nextSales;
       setProducts(updatedProducts);
@@ -711,7 +691,7 @@ export function usePosStore(): PosStore {
               await dbPutSale(syncedSale);
               salesRef.current = salesRef.current.map((s) => (s.id === saleId ? syncedSale : s));
               setSales(salesRef.current);
-              if (res.products && res.products.length > 0 && writeInFlightRef.current <= 1) {
+              if (res.products && res.products.length > 0 && productsRef.current === updatedProducts && !checkoutLock.current && writeInFlightRef.current <= 1) {
                 await applyAuthoritativeSheetProducts(res.products);
               }
               setSheetSyncState('synced');

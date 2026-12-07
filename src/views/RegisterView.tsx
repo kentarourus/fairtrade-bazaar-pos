@@ -129,6 +129,15 @@ export function RegisterView({
   const [receivedInput, setReceivedInput] = useState<string>('');
   const [receivedHistory, setReceivedHistory] = useState<string[]>([]);
   const [showNumpad, setShowNumpad] = useState<boolean>(false);
+  const [checkingOut, setCheckingOut] = useState(false);
+  useEffect(() => {
+    if (store.cart.length === 0) {
+      setReceivedInput('');
+      setReceivedHistory([]);
+      setCheckoutError(null);
+    }
+  }, [store.cart.length]);
+
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
   const [recentRemoteScan, setRecentRemoteScan] = useState<string | null>(null);
@@ -276,7 +285,7 @@ export function RegisterView({
 
   const receivedAmount = Math.max(0, Number(receivedInput) || 0);
   const changeAmount = receivedAmount - store.totalAmount;
-  const canCheckout = store.cart.length > 0 && receivedAmount >= store.totalAmount;
+  const canCheckout = !checkingOut && store.cart.length > 0 && receivedAmount >= store.totalAmount;
 
   const smartCashSuggestions = useMemo(
     () => buildSmartCashSuggestions(store.totalAmount),
@@ -336,6 +345,7 @@ export function RegisterView({
     if (!canCheckout) return;
     unlockAudio();
     setCheckoutError(null);
+    setCheckingOut(true);
     try {
       await store.completeSale(receivedAmount);
       setReceivedInput('');
@@ -343,6 +353,8 @@ export function RegisterView({
       setShowNumpad(false);
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : '会計処理に失敗しました');
+    } finally {
+      setCheckingOut(false);
     }
   };
 

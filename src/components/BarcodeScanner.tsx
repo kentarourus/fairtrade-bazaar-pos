@@ -40,7 +40,7 @@ export function BarcodeScanner({
   const onDetectedRef = useRef(onDetected);
   onDetectedRef.current = onDetected;
 
-  const lastScanRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
+  const lastScanRef = useRef('');
 
   const [engineKind, setEngineKind] = useState<ScannerEngineKind | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
@@ -152,21 +152,25 @@ export function BarcodeScanner({
         if (cancelled) return;
         setCameraReady(true);
 
+        lastScanRef.current = '';
+        let missingSince: number | null = null;
         const tick = async () => {
           if (cancelled) return;
           if (!scanning && videoRef.current && canvasRef.current) {
             scanning = true;
             try {
               const code = await scanVideoFrame(videoRef.current, canvasRef.current, mode);
-              if (code && !cancelled) {
-                const now = Date.now();
-                const prev = lastScanRef.current;
-                const isSameWithinCooldown =
-                  prev.code === code && now - prev.time < cooldownMs;
-                if (!isSameWithinCooldown) {
-                  lastScanRef.current = { code, time: now };
+              if (cancelled) return;
+              if (code) {
+                missingSince = null;
+                if (code !== lastScanRef.current) {
+                  lastScanRef.current = code;
                   onDetectedRef.current(code);
                 }
+              } else {
+                const now = Date.now();
+                missingSince ??= now;
+                if (now - missingSince >= cooldownMs) lastScanRef.current = '';
               }
             } catch {
               // ignore single frame error

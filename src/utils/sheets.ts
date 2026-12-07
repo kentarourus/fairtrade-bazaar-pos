@@ -16,6 +16,7 @@ export interface SheetPingResult {
   spreadsheetUrl?: string;
   sheets?: string[];
   supportsDirectEdit?: boolean;
+  requiresWriteKey?: boolean;
   error?: string;
 }
 
@@ -76,15 +77,28 @@ export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Produc
   });
 }
 
+// Keep the writer credential on the register, outside backups and pairing data.
+export function getSheetWriteKey(url: string): string {
+  return localStorage.getItem('pos.sheet.writeKey:' + url.trim()) ?? '';
+}
+
+export function saveSheetWriteKey(url: string, key: string): void {
+  const name = 'pos.sheet.writeKey:' + url.trim();
+  if (key.trim()) localStorage.setItem(name, key.trim());
+  else localStorage.removeItem(name);
+}
+
 async function postToGas(
   webAppUrl: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  writeKey = getSheetWriteKey(webAppUrl)
 ): Promise<SheetActionResult> {
   const url = normalizeWebAppUrl(webAppUrl);
   if (!url) {
     return { ok: false, error: 'ウェブアプリURLが設定されていません。' };
   }
 
+  if (!writeKey) return { ok: false, error: 'この端末には書き込みキーが設定されていません。' };
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -92,7 +106,7 @@ async function postToGas(
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, writeKey }),
     });
 
     const text = await res.text();
@@ -132,7 +146,7 @@ async function postToGas(
   }
 }
 
-export async function pingSpreadsheet(webAppUrl: string): Promise<SheetPingResult> {
+export async function pingSpreadsheet(webAppUrl: string, writeKey = ''): Promise<SheetPingResult> {
   const baseUrl = normalizeWebAppUrl(webAppUrl);
   if (!baseUrl) {
     return { ok: false, error: 'ウェブアプリURLを入力してください。' };
@@ -144,7 +158,14 @@ export async function pingSpreadsheet(webAppUrl: string): Promise<SheetPingResul
       redirect: 'follow',
     });
     const text = await res.text();
-    return JSON.parse(text) as SheetPingResult;
+    const result = JSON.parse(text) as SheetPingResult;
+    if (!result.ok) return result;
+    if (!result.requiresWriteKey) return { ok: false, error: 'Apps Scriptを最新版に更新し、再デプロイしてください。' };
+    if (writeKey) {
+      const check = await postToGas(webAppUrl, { action: 'checkWriteKey' }, writeKey);
+      if (!check.ok) return check;
+    }
+    return result;
   } catch (err) {
     return {
       ok: false,
