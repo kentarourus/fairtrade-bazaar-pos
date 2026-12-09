@@ -24,12 +24,14 @@ import {
 
 interface CustomerViewProps {
   initialRoomCode?: string;
+  authHash?: string;
   localPreviewState: CustomerDisplayState;
   onGoHome: () => void;
 }
 
 export function CustomerView({
   initialRoomCode = '',
+  authHash,
   localPreviewState,
   onGoHome,
 }: CustomerViewProps) {
@@ -60,15 +62,27 @@ export function CustomerView({
       return;
     }
 
-    const client = new PosSyncClient(activeRoom, 'customer', 'お客さん画面', {
-      onStatusChange: (st, _tr, err) => {
-        setStatus(st);
-        setStatusError(err);
+    const client = new PosSyncClient(
+      activeRoom,
+      'customer',
+      'お客さん画面',
+      {
+        onStatusChange: (st, _tr, err) => {
+          setStatus(st);
+          setStatusError(err);
+        },
+        onAuthFailed: (reason) => {
+          setStatus('error');
+          setStatusError(
+            reason || 'パスワード認証に失敗しました。メニューから「ロック / 切替」で再同期してください。'
+          );
+        },
+        onCustomerState: (st) => {
+          setRemoteState(st);
+        },
       },
-      onCustomerState: (st) => {
-        setRemoteState(st);
-      },
-    });
+      { authHash }
+    );
 
     clientRef.current = client;
     client.connect();
@@ -77,7 +91,7 @@ export function CustomerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom, previewMode]);
+  }, [activeRoom, authHash, previewMode]);
 
   const rawState = previewMode ? localPreviewState : remoteState;
 
@@ -185,7 +199,7 @@ export function CustomerView({
             </div>
             <h1 className="mt-3 text-xl font-black text-slate-900">お客さん向け表示画面を接続</h1>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              親機レジに表示された6桁のルームコードを入力すると、お買い上げ金額と商品のフェアトレード情報が自動連動します。
+              親機レジに表示された4桁の数字コードを入力すると、お買い上げ金額と商品のフェアトレード情報が自動連動します。
             </p>
           </div>
 
@@ -216,9 +230,11 @@ export function CustomerView({
             <form onSubmit={handleConnectSubmit} className="mt-5 space-y-3">
               <input
                 type="text"
+                inputMode="numeric"
+                maxLength={4}
                 value={roomInput}
                 onChange={(e) => setRoomInput(normalizeRoomCode(e.target.value))}
-                placeholder="ルームコード（例: K7M4P2）"
+                placeholder="4桁コード（例: 2026）"
                 className="w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-3.5 text-center font-mono text-2xl font-black tracking-[0.22em] text-slate-900 outline-none focus:border-slate-900"
               />
               <button
@@ -258,11 +274,21 @@ export function CustomerView({
   if (!displayState) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-100 p-6 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-slate-900 text-emerald-400">
-          <Wifi className="h-7 w-7 animate-pulse" />
+        <div
+          className={`flex h-14 w-14 items-center justify-center rounded-xl ${
+            status === 'error' ? 'bg-red-700 text-white' : 'bg-slate-900 text-emerald-400'
+          }`}
+        >
+          {status === 'error' ? (
+            <WifiOff className="h-7 w-7" />
+          ) : (
+            <Wifi className="h-7 w-7 animate-pulse" />
+          )}
         </div>
         <h2 className="mt-4 text-xl font-black text-slate-900">
-          親機レジ（ルーム {activeRoom}）へ接続中...
+          {status === 'error'
+            ? `親機レジ（コード ${activeRoom}）への接続エラー`
+            : `親機レジ（コード ${activeRoom}）へ接続中...`}
         </h2>
         {statusError && (
           <p className="mt-2 max-w-md rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950">
@@ -275,7 +301,7 @@ export function CustomerView({
             onClick={() => setActiveRoom('')}
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700"
           >
-            ルーム変更
+            コード変更
           </button>
           <button
             type="button"

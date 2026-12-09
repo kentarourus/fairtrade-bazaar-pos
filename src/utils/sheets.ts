@@ -17,6 +17,9 @@ export interface SheetPingResult {
   sheets?: string[];
   supportsDirectEdit?: boolean;
   requiresWriteKey?: boolean;
+  sessionCode?: string;
+  hasSessionPassword?: boolean;
+  bazaarName?: string;
   error?: string;
 }
 
@@ -260,6 +263,83 @@ export async function recordCashCountToSpreadsheet(
     action: 'recordCashCount',
     cashCount,
   });
+}
+
+export async function registerSessionToSpreadsheet(
+  webAppUrl: string,
+  session: { code4: string; passHash: string; bazaarName?: string },
+  writeKey = getSheetWriteKey(webAppUrl)
+): Promise<SheetActionResult & { sessionCode?: string }> {
+  return postToGas(
+    webAppUrl,
+    {
+      action: 'registerSession',
+      code4: session.code4,
+      passHash: session.passHash,
+      bazaarName: session.bazaarName ?? '',
+    },
+    writeKey
+  );
+}
+
+export async function verifySessionWithSpreadsheet(
+  webAppUrl: string,
+  credentials: { code4: string; passHash: string }
+): Promise<{
+  ok: boolean;
+  spreadsheetName?: string;
+  sessionCode?: string;
+  bazaarName?: string;
+  products?: Product[];
+  error?: string;
+}> {
+  const url = normalizeWebAppUrl(webAppUrl);
+  if (!url) {
+    return { ok: false, error: 'ウェブアプリURLを入力してください。' };
+  }
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        action: 'verifySession',
+        code4: credentials.code4,
+        passHash: credentials.passHash,
+      }),
+    });
+    const text = await res.text();
+    const json = JSON.parse(text) as {
+      ok: boolean;
+      spreadsheetName?: string;
+      sessionCode?: string;
+      bazaarName?: string;
+      products?: Array<Partial<Product>>;
+      error?: string;
+    };
+    if (!json.ok) {
+      return { ok: false, error: json.error || 'スプレッドシートでの認証に失敗しました。' };
+    }
+    return {
+      ok: true,
+      spreadsheetName: json.spreadsheetName,
+      sessionCode: json.sessionCode,
+      bazaarName: json.bazaarName,
+      products: Array.isArray(json.products)
+        ? normalizeSheetProducts(json.products)
+        : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `通信エラー: ${err.message}`
+          : 'スプレッドシートとの照合に失敗しました。',
+    };
+  }
 }
 
 export async function pullProductsFromSpreadsheet(webAppUrl: string): Promise<{

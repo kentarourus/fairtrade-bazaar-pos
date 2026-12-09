@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppMode } from './types';
 import { usePosStore } from './hooks/usePosStore';
+import { SessionGateView } from './views/SessionGateView';
 import { HomeView } from './views/HomeView';
 import { RegisterView } from './views/RegisterView';
 import { ScannerView } from './views/ScannerView';
@@ -38,11 +39,11 @@ export function App() {
   const [initialAdminTab, setInitialAdminTab] = useState<AdminTab>('products');
 
   useEffect(() => {
-    if (mode === 'home' && window.location.search) {
+    if (store.sessionUnlocked && mode === 'home' && window.location.search) {
       const cleanUrl = `${window.location.pathname}${window.location.hash}`;
       window.history.replaceState({}, '', cleanUrl);
     }
-  }, [mode]);
+  }, [store.sessionUnlocked, mode]);
 
   if (!store.loaded) {
     return (
@@ -51,6 +52,26 @@ export function App() {
       </div>
     );
   }
+
+  // Require 4-digit code + password start/sync gate before accessing POS screens
+  if (!store.sessionUnlocked) {
+    return (
+      <SessionGateView
+        store={store}
+        initialTab={linkedRoom ? 'join' : 'start'}
+        initialCode4={linkedRoom}
+        initialJoinMode={mode !== 'home' ? mode : undefined}
+        onUnlocked={(targetMode, opts) => {
+          if (opts?.roomCode) setLinkedRoom(opts.roomCode);
+          setAutoHost(Boolean(opts?.autoStartHost));
+          setMode(targetMode);
+        }}
+      />
+    );
+  }
+
+  const activeRoomCode = linkedRoom || store.session?.code4 || store.roomCode;
+  const activePassHash = store.session?.passHash;
 
   if (mode === 'register') {
     return (
@@ -74,7 +95,8 @@ export function App() {
   if (mode === 'scanner') {
     return (
       <ScannerView
-        initialRoomCode={linkedRoom}
+        initialRoomCode={activeRoomCode}
+        authHash={activePassHash}
         soundEnabled={store.settings.soundEnabled}
         onToggleSound={() =>
           store.updateSettings({ soundEnabled: !store.settings.soundEnabled })
@@ -94,7 +116,8 @@ export function App() {
   if (mode === 'customer') {
     return (
       <CustomerView
-        initialRoomCode={linkedRoom}
+        initialRoomCode={activeRoomCode}
+        authHash={activePassHash}
         localPreviewState={store.customerDisplayState}
         onGoHome={() => {
           setLinkedRoom('');
@@ -108,6 +131,11 @@ export function App() {
     return (
       <DashboardView
         store={store}
+        defaultSourceMode={
+          store.session?.role === 'dashboard' && store.settings.spreadsheet.webAppUrl.trim()
+            ? 'sheet'
+            : 'local'
+        }
         onGoHome={() => setMode('home')}
         onGoRegister={() => setMode('register')}
         onGoAdminSheetSetup={() => {
@@ -144,6 +172,12 @@ export function App() {
   return (
     <HomeView
       store={store}
+      onLockSession={() => {
+        store.lockSession();
+        setLinkedRoom('');
+        setAutoHost(false);
+        setMode('home');
+      }}
       onSelectMode={(nextMode, opts) => {
         setAutoHost(Boolean(opts?.autoStartHost));
         setInitialAdminTab('products');

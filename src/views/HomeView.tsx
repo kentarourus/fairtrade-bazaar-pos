@@ -6,6 +6,7 @@ import {
   CloudOff,
   Globe2,
   Laptop,
+  Lock,
   Monitor,
   Package,
   QrCode,
@@ -20,9 +21,10 @@ import type { PosStore } from '../hooks/usePosStore';
 interface HomeViewProps {
   store: PosStore;
   onSelectMode: (mode: AppMode, opts?: { autoStartHost?: boolean }) => void;
+  onLockSession?: () => void;
 }
 
-export function HomeView({ store, onSelectMode }: HomeViewProps) {
+export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) {
   const completedSales = store.sales.filter((s) => s.status === 'completed');
   const totalRevenue = completedSales.reduce((sum, s) => sum + s.totalAmount, 0);
   const outOfStockCount = store.products.filter((p) => p.stock <= 0).length;
@@ -67,9 +69,20 @@ export function HomeView({ store, onSelectMode }: HomeViewProps) {
               {sheetLinked ? 'シート自動同期ON' : 'シート未連携'}
             </span>
             <span className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-200">
-              ルーム:{' '}
+              4桁コード:{' '}
               <span className="font-mono text-emerald-400">{store.roomCode}</span>
             </span>
+            {onLockSession && (
+              <button
+                type="button"
+                onClick={onLockSession}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-600 bg-slate-800 px-3 py-1.5 text-slate-100 hover:bg-slate-700"
+                title="ロックしてコード・パスワード画面に戻る"
+              >
+                <Lock className="h-3.5 w-3.5 text-amber-400" />
+                ロック / 切替
+              </button>
+            )}
           </div>
         </div>
       </header>

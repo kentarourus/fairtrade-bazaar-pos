@@ -182,6 +182,8 @@ export function RegisterView({
         reply(fb);
       },
       getLatestCustomerState: () => customerStateRef.current,
+      requiredPassHash: store.session?.passHash,
+      getEncryptedSessionForClient: store.buildEncryptedSessionForClient,
     });
 
     hostRef.current = host;
@@ -191,7 +193,14 @@ export function RegisterView({
       host.stop();
       if (hostRef.current === host) hostRef.current = null;
     };
-  }, [hostEnabled, store.roomCode, store.addProductByJan, triggerFlash]);
+  }, [
+    hostEnabled,
+    store.roomCode,
+    store.session?.passHash,
+    store.buildEncryptedSessionForClient,
+    store.addProductByJan,
+    triggerFlash,
+  ]);
 
   useEffect(() => {
     if (hostEnabled && hostRef.current) {

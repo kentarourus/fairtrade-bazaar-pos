@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  BazaarSession,
   BazaarSettings,
   CartItem,
   CashCountRecord,
@@ -7,6 +8,8 @@ import type {
   Product,
   SaleRecord,
   ScanFeedback,
+  SessionRole,
+  SessionSyncPayload,
 } from '../types';
 import {
   createSampleProducts,
@@ -33,9 +36,21 @@ import {
 import { getBusinessDateString } from '../utils/csv';
 import { normalizeJan } from '../utils/jan';
 import { playBeepError, playBeepOk, playCashRegister } from '../utils/sound';
-import { generateRoomCode } from '../utils/sync';
+import { generateRoomCode, type ClientRole } from '../utils/sync';
+import {
+  computeSessionPassHash,
+  encryptSessionPayload,
+  getActiveSessionPassword,
+  isValidPin4,
+  normalizePin4,
+  setActiveSessionPassword,
+  type EncryptedBlob,
+} from '../utils/sessionCrypto';
 import {
   getSheetWriteKey,
+  saveSheetWriteKey,
+  pingSpreadsheet,
+  registerSessionToSpreadsheet,
   cancelSaleToSpreadsheet,
   deleteProductFromSpreadsheet,
   pullProductsFromSpreadsheet,
@@ -50,6 +65,8 @@ export type SheetSyncState = 'disabled' | 'idle' | 'syncing' | 'synced' | 'error
 
 export interface PosStore {
   loaded: boolean;
+  session: BazaarSession | null;
+  sessionUnlocked: boolean;
   products: Product[];
   sales: SaleRecord[];
   settings: BazaarSettings;
@@ -61,6 +78,32 @@ export interface PosStore {
   customerDisplayState: CustomerDisplayState;
   totalAmount: number;
   totalCount: number;
+
+  // Session gate (4-digit code + password + spreadsheet link)
+  startNewSession: (params: {
+    code4: string;
+    password: string;
+    bazaarName?: string;
+    sheetUrl?: string;
+    writeKey?: string;
+    linkSpreadsheet?: boolean;
+  }) => Promise<{ ok: boolean; error?: string; warning?: string }>;
+  joinSyncedSession: (params: {
+    code4: string;
+    password: string;
+    role: SessionRole;
+    syncedPayload?: SessionSyncPayload;
+    directSheetUrl?: string;
+    directWriteKey?: string;
+    spreadsheetTitle?: string;
+    initialProducts?: Product[];
+  }) => Promise<{ ok: boolean; error?: string }>;
+  unlockSavedSession: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  lockSession: () => void;
+  buildEncryptedSessionForClient: (
+    role: ClientRole,
+    requestWriteAccess: boolean
+  ) => Promise<EncryptedBlob | undefined>;
 
   // Spreadsheet real-time bidirectional sync
   sheetSyncState: SheetSyncState;
@@ -144,10 +187,12 @@ function attachLocalImages(incoming: Product[], existing: Product[]): Product[] 
 
 export function usePosStore(): PosStore {
   const [loaded, setLoaded] = useState(false);
+  const [session, setSession] = useState<BazaarSession | null>(null);
+  const [sessionUnlocked, setSessionUnlocked] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [settings, setSettings] = useState<BazaarSettings>(DEFAULT_SETTINGS);
-  const [roomCode, setRoomCode] = useState<string>('FT2026');
+  const [roomCode, setRoomCode] = useState<string>('2026');
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [spotlightProduct, setSpotlightProduct] = useState<Product | null>(null);
@@ -157,6 +202,7 @@ export function usePosStore(): PosStore {
   const [sheetSyncState, setSheetSyncState] = useState<SheetSyncState>('disabled');
   const [sheetSyncError, setSheetSyncError] = useState<string | null>(null);
 
+  const sessionRef = useRef<BazaarSession | null>(session);
   const checkoutLock = useRef(false);
   const productsRef = useRef<Product[]>(products);
   const cartRef = useRef<CartItem[]>(cart);
@@ -164,6 +210,7 @@ export function usePosStore(): PosStore {
   const salesRef = useRef<SaleRecord[]>(sales);
   const writeInFlightRef = useRef<number>(0);
 
+  sessionRef.current = session;
   productsRef.current = products;
   cartRef.current = cart;
   settingsRef.current = settings;
@@ -172,13 +219,14 @@ export function usePosStore(): PosStore {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [storedProducts, storedSales, storedSettings, initialized, storedRoom] =
+      const [storedProducts, storedSales, storedSettings, initialized, storedRoom, storedSession] =
         await Promise.all([
           dbGetAllProducts(),
           dbGetAllSales(),
           dbGetSettings(),
           dbGetMeta<boolean>('initialized'),
           dbGetMeta<string>('roomCode'),
+          dbGetMeta<BazaarSession>('activeSession'),
         ]);
 
       let initialProducts = storedProducts;
@@ -188,10 +236,22 @@ export function usePosStore(): PosStore {
         await dbSetMeta('initialized', true);
       }
 
-      let code = storedRoom;
+      let code = storedSession?.code4 || storedRoom;
       if (!code) {
-        code = generateRoomCode(6);
+        code = generateRoomCode(4);
         await dbSetMeta('roomCode', code);
+      }
+
+      // Auto-unlock only if this browser tab still holds the verified session password
+      let unlocked = false;
+      if (storedSession) {
+        const activePass = getActiveSessionPassword();
+        if (activePass) {
+          const hash = await computeSessionPassHash(storedSession.code4, activePass);
+          if (hash === storedSession.passHash) {
+            unlocked = true;
+          }
+        }
       }
 
       if (!active) return;
@@ -199,6 +259,8 @@ export function usePosStore(): PosStore {
       setSales(storedSales);
       setSettings(storedSettings);
       setRoomCode(code);
+      setSession(storedSession ?? null);
+      setSessionUnlocked(unlocked);
       setSheetSyncState(
         storedSettings.spreadsheet.enabled && storedSettings.spreadsheet.webAppUrl
           ? 'idle'
@@ -984,11 +1046,291 @@ export function usePosStore(): PosStore {
   }, []);
 
   const regenerateRoomCode = useCallback(async () => {
-    const next = generateRoomCode(6);
+    const next = generateRoomCode(4);
     await dbSetMeta('roomCode', next);
     setRoomCode(next);
+    if (sessionRef.current) {
+      const activePass = getActiveSessionPassword();
+      const nextHash = activePass
+        ? await computeSessionPassHash(next, activePass)
+        : sessionRef.current.passHash;
+      const updatedSession: BazaarSession = {
+        ...sessionRef.current,
+        code4: next,
+        passHash: nextHash,
+      };
+      await dbSetMeta('activeSession', updatedSession);
+      sessionRef.current = updatedSession;
+      setSession(updatedSession);
+      const url = settingsRef.current.spreadsheet.webAppUrl.trim();
+      const wk = url ? getSheetWriteKey(url) : '';
+      if (settingsRef.current.spreadsheet.enabled && url && wk) {
+        registerSessionToSpreadsheet(
+          url,
+          {
+            code4: next,
+            passHash: nextHash,
+            bazaarName: settingsRef.current.bazaarName,
+          },
+          wk
+        ).catch(() => {});
+      }
+    }
     return next;
   }, []);
+
+  const startNewSession = useCallback(
+    async (params: {
+      code4: string;
+      password: string;
+      bazaarName?: string;
+      sheetUrl?: string;
+      writeKey?: string;
+      linkSpreadsheet?: boolean;
+    }): Promise<{ ok: boolean; error?: string; warning?: string }> => {
+      const code4 = normalizePin4(params.code4);
+      if (!isValidPin4(code4)) {
+        return { ok: false, error: '4桁の数字コード（0000〜9999）を入力してください。' };
+      }
+      const password = params.password.trim();
+      if (password.length < 4) {
+        return { ok: false, error: 'パスワードは4文字以上で設定してください。' };
+      }
+
+      const passHash = await computeSessionPassHash(code4, password);
+      const bazaarName = (params.bazaarName ?? '').trim() || settingsRef.current.bazaarName;
+      const sheetUrl = (params.sheetUrl ?? '').trim();
+      const writeKey = (params.writeKey ?? '').trim();
+      const shouldLinkSheet = Boolean(params.linkSpreadsheet && sheetUrl);
+
+      let spreadsheetTitle = settingsRef.current.spreadsheet.spreadsheetTitle;
+      let warning: string | undefined;
+
+      if (shouldLinkSheet) {
+        const ping = await pingSpreadsheet(sheetUrl, writeKey);
+        if (!ping.ok) {
+          return {
+            ok: false,
+            error: ping.error ?? 'スプレッドシートへの接続に失敗しました。URLと書き込みキーを確認してください。',
+          };
+        }
+        spreadsheetTitle = ping.spreadsheetName ?? spreadsheetTitle;
+        saveSheetWriteKey(sheetUrl, writeKey);
+
+        if (writeKey) {
+          const reg = await registerSessionToSpreadsheet(
+            sheetUrl,
+            { code4, passHash, bazaarName },
+            writeKey
+          );
+          if (!reg.ok) {
+            warning = reg.error ?? 'スプレッドシートへの4桁コード登録をスキップしました（Apps Scriptの更新が必要な場合があります）。';
+          }
+        }
+      }
+
+      const nextSettings: BazaarSettings = {
+        ...settingsRef.current,
+        bazaarName,
+        spreadsheet: {
+          ...settingsRef.current.spreadsheet,
+          enabled: shouldLinkSheet,
+          webAppUrl: shouldLinkSheet ? sheetUrl : settingsRef.current.spreadsheet.webAppUrl,
+          spreadsheetTitle: shouldLinkSheet ? spreadsheetTitle : settingsRef.current.spreadsheet.spreadsheetTitle,
+          autoSyncOnSale: true,
+          autoPullFromSheet: true,
+          lastSyncError: undefined,
+        },
+      };
+
+      const nextSession: BazaarSession = {
+        code4,
+        passHash,
+        role: 'host',
+        unlockedAt: Date.now(),
+        spreadsheetLinked: shouldLinkSheet,
+        spreadsheetTitle: shouldLinkSheet ? spreadsheetTitle : undefined,
+      };
+
+      await Promise.all([
+        dbSaveSettings(nextSettings),
+        dbSetMeta('roomCode', code4),
+        dbSetMeta('activeSession', nextSession),
+      ]);
+
+      setActiveSessionPassword(password);
+      settingsRef.current = nextSettings;
+      sessionRef.current = nextSession;
+      setSettings(nextSettings);
+      setRoomCode(code4);
+      setSession(nextSession);
+      setSessionUnlocked(true);
+      setSheetSyncState(shouldLinkSheet ? 'idle' : 'disabled');
+
+      // Kick off initial sync if linked with write key
+      if (shouldLinkSheet && writeKey) {
+        const syncRes = await syncAllToSheet();
+        if (!syncRes.ok && !warning) {
+          warning = syncRes.error;
+        }
+      } else if (shouldLinkSheet) {
+        // Read-only link: pull products from sheet
+        await pullProductsFromSheet('merge');
+      }
+
+      return { ok: true, warning };
+    },
+    [pullProductsFromSheet, syncAllToSheet]
+  );
+
+  const joinSyncedSession = useCallback(
+    async (params: {
+      code4: string;
+      password: string;
+      role: SessionRole;
+      syncedPayload?: SessionSyncPayload;
+      directSheetUrl?: string;
+      directWriteKey?: string;
+      spreadsheetTitle?: string;
+      initialProducts?: Product[];
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const code4 = normalizePin4(params.code4);
+      if (!isValidPin4(code4)) {
+        return { ok: false, error: '4桁の数字コードを入力してください。' };
+      }
+      const password = params.password.trim();
+      if (!password) {
+        return { ok: false, error: 'パスワードを入力してください。' };
+      }
+
+      const passHash = await computeSessionPassHash(code4, password);
+      const synced = params.syncedPayload;
+      const sheetUrl = (synced?.spreadsheetUrl || params.directSheetUrl || '').trim();
+      const sheetEnabled = Boolean(
+        sheetUrl && (synced ? synced.spreadsheetEnabled : true)
+      );
+      const sheetTitle =
+        synced?.spreadsheetTitle ||
+        params.spreadsheetTitle ||
+        settingsRef.current.spreadsheet.spreadsheetTitle;
+
+      // Only persist writeKey on trusted register terminals, never on read-only displays
+      if (sheetUrl && params.role === 'register') {
+        const keyToSave = (synced?.writeKey || params.directWriteKey || '').trim();
+        if (keyToSave) {
+          saveSheetWriteKey(sheetUrl, keyToSave);
+        }
+      }
+
+      const nextSettings: BazaarSettings = {
+        ...settingsRef.current,
+        bazaarName: synced?.bazaarName || settingsRef.current.bazaarName,
+        subtitle: synced?.subtitle || settingsRef.current.subtitle,
+        welcomeMessage: synced?.welcomeMessage || settingsRef.current.welcomeMessage,
+        spreadsheet: {
+          ...settingsRef.current.spreadsheet,
+          enabled: sheetEnabled,
+          webAppUrl: sheetUrl || settingsRef.current.spreadsheet.webAppUrl,
+          spreadsheetTitle: sheetTitle,
+          autoSyncOnSale: params.role === 'register',
+          autoPullFromSheet: true,
+          lastSyncError: undefined,
+        },
+      };
+
+      const nextSession: BazaarSession = {
+        code4,
+        passHash,
+        role: params.role,
+        unlockedAt: Date.now(),
+        spreadsheetLinked: sheetEnabled,
+        spreadsheetTitle: sheetEnabled ? sheetTitle : undefined,
+      };
+
+      await Promise.all([
+        dbSaveSettings(nextSettings),
+        dbSetMeta('roomCode', code4),
+        dbSetMeta('activeSession', nextSession),
+      ]);
+
+      setActiveSessionPassword(password);
+      settingsRef.current = nextSettings;
+      sessionRef.current = nextSession;
+      setSettings(nextSettings);
+      setRoomCode(code4);
+      setSession(nextSession);
+      setSessionUnlocked(true);
+      setSheetSyncState(sheetEnabled ? 'idle' : 'disabled');
+
+      if (params.initialProducts && params.initialProducts.length > 0) {
+        await applyAuthoritativeSheetProducts(params.initialProducts);
+      } else if (sheetEnabled && sheetUrl) {
+        const pulled = await pullProductsFromSpreadsheet(sheetUrl);
+        if (pulled.ok && pulled.products.length > 0) {
+          await applyAuthoritativeSheetProducts(pulled.products);
+        }
+      }
+
+      return { ok: true };
+    },
+    [applyAuthoritativeSheetProducts]
+  );
+
+  const unlockSavedSession = useCallback(
+    async (password: string): Promise<{ ok: boolean; error?: string }> => {
+      const saved = sessionRef.current;
+      if (!saved) {
+        return { ok: false, error: '保存されているセッションがありません。' };
+      }
+      const trimmed = password.trim();
+      if (!trimmed) {
+        return { ok: false, error: 'パスワードを入力してください。' };
+      }
+      const hash = await computeSessionPassHash(saved.code4, trimmed);
+      if (hash !== saved.passHash) {
+        return { ok: false, error: 'パスワードが正しくありません。' };
+      }
+      setActiveSessionPassword(trimmed);
+      setSessionUnlocked(true);
+      return { ok: true };
+    },
+    []
+  );
+
+  const lockSession = useCallback(() => {
+    setActiveSessionPassword('');
+    setSessionUnlocked(false);
+  }, []);
+
+  const buildEncryptedSessionForClient = useCallback(
+    async (
+      role: ClientRole,
+      requestWriteAccess: boolean
+    ): Promise<EncryptedBlob | undefined> => {
+      const curSession = sessionRef.current;
+      const activePass = getActiveSessionPassword();
+      if (!curSession || !activePass) return undefined;
+
+      const s = settingsRef.current;
+      const url = s.spreadsheet.webAppUrl.trim();
+      const allowWriteKey = role === 'register' && requestWriteAccess;
+
+      const payload: SessionSyncPayload = {
+        code4: curSession.code4,
+        bazaarName: s.bazaarName,
+        subtitle: s.subtitle,
+        welcomeMessage: s.welcomeMessage,
+        spreadsheetUrl: url,
+        spreadsheetTitle: s.spreadsheet.spreadsheetTitle,
+        spreadsheetEnabled: Boolean(s.spreadsheet.enabled && url),
+        writeKey: allowWriteKey && url ? getSheetWriteKey(url) || undefined : undefined,
+      };
+
+      const encrypted = await encryptSessionPayload(curSession.code4, activePass, payload);
+      return encrypted ?? undefined;
+    },
+    []
+  );
 
   const restoreBackup = useCallback(
     async (data: {
@@ -1081,6 +1423,8 @@ export function usePosStore(): PosStore {
 
   return {
     loaded,
+    session,
+    sessionUnlocked,
     products,
     sales,
     settings,
@@ -1092,6 +1436,11 @@ export function usePosStore(): PosStore {
     customerDisplayState,
     totalAmount,
     totalCount,
+    startNewSession,
+    joinSyncedSession,
+    unlockSavedSession,
+    lockSession,
+    buildEncryptedSessionForClient,
     sheetSyncState,
     sheetSyncError,
     unsyncedSalesCount,

@@ -27,6 +27,7 @@ import { playBeepError, playBeepOk, unlockAudio } from '../utils/sound';
 
 interface ScannerViewProps {
   initialRoomCode?: string;
+  authHash?: string;
   soundEnabled: boolean;
   onToggleSound: () => void;
   onGoHome: () => void;
@@ -35,6 +36,7 @@ interface ScannerViewProps {
 
 export function ScannerView({
   initialRoomCode = '',
+  authHash,
   soundEnabled,
   onToggleSound,
   onGoHome,
@@ -83,35 +85,47 @@ export function ScannerView({
       ? 'Android スキャナー'
       : 'ハンドスキャナー';
 
-    const client = new PosSyncClient(activeRoom, 'scanner', deviceLabel, {
-      onStatusChange: (st, tr, err) => {
-        setStatus(st);
-        setTransport(tr);
-        setStatusError(err);
+    const client = new PosSyncClient(
+      activeRoom,
+      'scanner',
+      deviceLabel,
+      {
+        onStatusChange: (st, tr, err) => {
+          setStatus(st);
+          setTransport(tr);
+          setStatusError(err);
+        },
+        onAuthFailed: (reason) => {
+          setStatus('error');
+          setStatusError(
+            reason || 'パスワード認証に失敗しました。メニューから「ロック / 切替」で再同期してください。'
+          );
+        },
+        onWelcome: (info) => {
+          setHostSummary(info);
+        },
+        onCustomerState: (state: CustomerDisplayState) => {
+          setHostSummary({
+            bazaarName: state.bazaarName,
+            totalAmount: state.totalAmount,
+            totalCount: state.totalCount,
+          });
+        },
+        onScanResult: (fb: ScanFeedback) => {
+          setLastFeedback(fb);
+          setHistory((prev) => [fb, ...prev].slice(0, 10));
+          if (fb.status === 'added') {
+            playBeepOk(soundRef.current);
+            setFlashState('ok');
+          } else {
+            playBeepError(soundRef.current);
+            setFlashState('error');
+          }
+          window.setTimeout(() => setFlashState('idle'), 500);
+        },
       },
-      onWelcome: (info) => {
-        setHostSummary(info);
-      },
-      onCustomerState: (state: CustomerDisplayState) => {
-        setHostSummary({
-          bazaarName: state.bazaarName,
-          totalAmount: state.totalAmount,
-          totalCount: state.totalCount,
-        });
-      },
-      onScanResult: (fb: ScanFeedback) => {
-        setLastFeedback(fb);
-        setHistory((prev) => [fb, ...prev].slice(0, 10));
-        if (fb.status === 'added') {
-          playBeepOk(soundRef.current);
-          setFlashState('ok');
-        } else {
-          playBeepError(soundRef.current);
-          setFlashState('error');
-        }
-        window.setTimeout(() => setFlashState('idle'), 500);
-      },
-    });
+      { authHash }
+    );
 
     clientRef.current = client;
     client.connect();
@@ -120,7 +134,7 @@ export function ScannerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom, reconnectNonce]);
+  }, [activeRoom, authHash, reconnectNonce]);
 
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,7 +196,7 @@ export function ScannerView({
               <span>ハンドスキャナー端末</span>
             </div>
             <div className="font-mono text-[11px] text-slate-400">
-              {activeRoom ? `ROOM: ${activeRoom}` : 'UNPAIRED'}
+              {activeRoom ? `CODE: ${activeRoom}` : 'UNPAIRED'}
               {hostSummary ? ` / ${hostSummary.bazaarName}` : ''}
             </div>
           </div>
@@ -241,7 +255,7 @@ export function ScannerView({
               </div>
               <h2 className="mt-3 text-lg font-black">親機レジへ接続</h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                親機レジに表示された6桁のルームコードを入力するか、QRコードを読み取ってください。
+                親機レジに表示された4桁の数字コードを入力するか、QRコードを読み取ってください。
               </p>
             </div>
 
@@ -267,9 +281,11 @@ export function ScannerView({
                 <form onSubmit={handleConnectSubmit} className="space-y-3">
                   <input
                     type="text"
+                    inputMode="numeric"
+                    maxLength={4}
                     value={roomInput}
                     onChange={(e) => setRoomInput(normalizeRoomCode(e.target.value))}
-                    placeholder="例: K7M4P2"
+                    placeholder="例: 2026"
                     className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3.5 text-center font-mono text-2xl font-black tracking-[0.25em] text-white outline-none focus:border-emerald-500"
                   />
                   <button
@@ -346,13 +362,21 @@ export function ScannerView({
               />
             ) : (
               <div className="flex aspect-[16/10] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
-                <Wifi className="h-9 w-9 animate-pulse text-emerald-400" />
+                {status === 'error' ? (
+                  <WifiOff className="h-9 w-9 text-red-400" />
+                ) : (
+                  <Wifi className="h-9 w-9 animate-pulse text-emerald-400" />
+                )}
                 <div>
                   <div className="text-sm font-black text-white">
-                    親機レジ（ルーム {activeRoom}）へ接続中...
+                    {status === 'error'
+                      ? `親機レジ（コード ${activeRoom}）への接続エラー`
+                      : `親機レジ（コード ${activeRoom}）へ接続中...`}
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                    親機側で「連携親機で起動」または「端末連携ON」のレジ画面を開いたままにしてください。
+                    {status === 'error'
+                      ? '4桁コードまたはパスワードが親機と一致しない可能性があります。メニューから再同期してください。'
+                      : '親機側で「連携親機で起動」または「端末連携ON」のレジ画面を開いたままにしてください。'}
                   </p>
                 </div>
                 <button

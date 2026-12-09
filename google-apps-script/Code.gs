@@ -207,6 +207,7 @@ function doGet(e) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
     if (action === 'ping') {
+      const props = PropertiesService.getScriptProperties();
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
@@ -216,6 +217,9 @@ function doGet(e) {
         }),
         supportsDirectEdit: true,
         requiresWriteKey: true,
+        sessionCode: props.getProperty('POS_SESSION_CODE') || '',
+        hasSessionPassword: Boolean(props.getProperty('POS_SESSION_PASS_HASH')),
+        bazaarName: props.getProperty('POS_BAZAAR_NAME') || '',
         timestamp: Date.now(),
       });
     }
@@ -253,7 +257,37 @@ function doPost(e) {
   try {
     const raw = (e && e.postData && e.postData.contents) || '{}';
     const body = JSON.parse(raw);
-    const expectedKey = PropertiesService.getScriptProperties().getProperty('POS_WRITE_KEY');
+    const props = PropertiesService.getScriptProperties();
+
+    // Read-only session verification (no writeKey required; checks 4-digit code + password hash)
+    if (body.action === 'verifySession') {
+      const storedCode = props.getProperty('POS_SESSION_CODE') || '';
+      const storedHash = props.getProperty('POS_SESSION_PASS_HASH') || '';
+      const reqCode = String(body.code4 || '').trim();
+      const reqHash = String(body.passHash || '').trim();
+      if (!storedCode || !storedHash) {
+        return jsonOutput({
+          ok: false,
+          error: 'このスプレッドシートにはまだ4桁コードとパスワードが紐付けられていません。親機から「新しく開始」で紐付けてください。',
+        });
+      }
+      if (reqCode !== storedCode || reqHash !== storedHash) {
+        return jsonOutput({
+          ok: false,
+          error: '4桁コードまたはパスワードが一致しません。',
+        });
+      }
+      const ssRead = SpreadsheetApp.getActiveSpreadsheet();
+      return jsonOutput({
+        ok: true,
+        spreadsheetName: ssRead.getName(),
+        sessionCode: storedCode,
+        bazaarName: props.getProperty('POS_BAZAAR_NAME') || '',
+        products: readProductsFromSheet_(ssRead),
+      });
+    }
+
+    const expectedKey = props.getProperty('POS_WRITE_KEY');
     if (!expectedKey || body.writeKey !== expectedKey) {
       return jsonOutput({ ok: false, error: '書き込みキーが未設定、または一致しません。' });
     }
@@ -261,6 +295,23 @@ function doPost(e) {
     lock.waitLock(15000);
     const action = body.action || '';
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    if (action === 'registerSession') {
+      const code4 = String(body.code4 || '').replace(/\D/g, '').slice(0, 4);
+      const passHash = String(body.passHash || '').trim();
+      const bazaarName = String(body.bazaarName || '').trim();
+      if (code4.length !== 4 || !passHash) {
+        return jsonOutput({ ok: false, error: '4桁の数字コードとパスワードが必要です。' });
+      }
+      props.setProperty('POS_SESSION_CODE', code4);
+      props.setProperty('POS_SESSION_PASS_HASH', passHash);
+      if (bazaarName) props.setProperty('POS_BAZAAR_NAME', bazaarName);
+      return jsonOutput({
+        ok: true,
+        spreadsheetName: ss.getName(),
+        sessionCode: code4,
+      });
+    }
 
     if (action === 'syncAll') {
       // Non-destructive merge: keeps every human-edited row/column intact!

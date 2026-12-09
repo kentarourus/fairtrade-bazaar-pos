@@ -84,7 +84,7 @@ export function PairingModal({
             <div>
               <h2 className="text-base font-bold">端末連携設定（スキャナー・お客さん画面）</h2>
               <p className="text-xs text-slate-300">
-                子機端末からQRコードを読み取るか、6桁のルームコードを入力して接続します
+                子機端末からQRコードを読み取るか、4桁の数字コードとパスワードを入力して同期します
               </p>
             </div>
           </div>
@@ -115,7 +115,7 @@ export function PairingModal({
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-500">ルームコード</span>
+                  <span className="text-xs font-bold text-slate-500">4桁の数字コード（パスワード保護中）</span>
                   <span
                     className={`rounded px-2 py-0.5 text-[11px] font-bold ${
                       !hostEnabled

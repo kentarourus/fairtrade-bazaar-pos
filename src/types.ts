@@ -122,6 +122,28 @@ export interface SpreadsheetConfig {
   lastSyncError?: string;
 }
 
+export type SessionRole = 'host' | 'register' | 'scanner' | 'customer' | 'dashboard';
+
+export interface BazaarSession {
+  code4: string; // 4-digit numeric code (e.g. '2026')
+  passHash: string; // SHA-256 salted hash of (code4, password)
+  role: SessionRole;
+  unlockedAt: number;
+  spreadsheetLinked: boolean;
+  spreadsheetTitle?: string;
+}
+
+export interface SessionSyncPayload {
+  code4: string;
+  bazaarName: string;
+  subtitle: string;
+  welcomeMessage: string;
+  spreadsheetUrl: string;
+  spreadsheetTitle?: string;
+  spreadsheetEnabled: boolean;
+  writeKey?: string; // Only included when syncing a trusted register terminal
+}
+
 export interface BazaarSettings {
   bazaarName: string;
   subtitle: string;
@@ -167,14 +189,25 @@ export interface ScanFeedback {
 export type SyncMessage =
   | {
       type: 'HELLO';
-      role: 'scanner' | 'customer';
+      role: 'scanner' | 'customer' | 'register' | 'dashboard';
       deviceName: string;
+      authHash?: string;
+      requestWriteAccess?: boolean;
+    }
+  | {
+      type: 'AUTH_FAILED';
+      reason: string;
     }
   | {
       type: 'WELCOME';
       bazaarName: string;
       totalAmount: number;
       totalCount: number;
+      encryptedSession?: {
+        alg: 'AES-GCM';
+        iv: string;
+        ct: string;
+      };
     }
   | {
       type: 'SCAN_BARCODE';
@@ -205,7 +238,7 @@ export type SyncMessage =
 
 export interface ConnectedDevice {
   peerId: string;
-  role: 'scanner' | 'customer';
+  role: 'scanner' | 'customer' | 'register' | 'dashboard';
   deviceName: string;
   connectedAt: number;
   transport: 'peer' | 'local';

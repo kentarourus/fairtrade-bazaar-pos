@@ -22,6 +22,7 @@ import { formatDateTimeJa } from '../utils/csv';
 
 interface DashboardViewProps {
   store: PosStore;
+  defaultSourceMode?: 'local' | 'sheet';
   onGoHome: () => void;
   onGoRegister: () => void;
   onGoAdminSheetSetup: () => void;
@@ -44,12 +45,15 @@ interface GroupBucket {
 
 export function DashboardView({
   store,
+  defaultSourceMode = 'local',
   onGoHome,
   onGoRegister,
   onGoAdminSheetSetup,
 }: DashboardViewProps) {
   const hasSheetUrl = Boolean(store.settings.spreadsheet.webAppUrl.trim());
-  const [sourceMode, setSourceMode] = useState<'local' | 'sheet'>('local');
+  const [sourceMode, setSourceMode] = useState<'local' | 'sheet'>(() =>
+    defaultSourceMode === 'sheet' && hasSheetUrl ? 'sheet' : 'local'
+  );
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [remoteLoading, setRemoteLoading] = useState<boolean>(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
