@@ -31,6 +31,7 @@ export interface SheetActionResult {
   ok: boolean;
   spreadsheetName?: string;
   products?: Product[];
+  shiftOperators?: string[];
   oversoldWarnings?: OversoldWarning[];
   conflict?: boolean;
   remoteProduct?: Product;
@@ -172,6 +173,7 @@ async function postToGas(
         ok: boolean;
         spreadsheetName?: string;
         products?: Array<Partial<Product>>;
+        shiftOperators?: string[];
         oversoldWarnings?: OversoldWarning[];
         conflict?: boolean;
         remoteProduct?: Partial<Product>;
@@ -187,6 +189,9 @@ async function postToGas(
         spreadsheetName: json.spreadsheetName,
         products: Array.isArray(json.products)
           ? normalizeSheetProducts(json.products)
+          : undefined,
+        shiftOperators: Array.isArray(json.shiftOperators)
+          ? json.shiftOperators.map((n) => String(n).trim()).filter(Boolean)
           : undefined,
         oversoldWarnings: Array.isArray(json.oversoldWarnings)
           ? json.oversoldWarnings
@@ -378,6 +383,7 @@ export async function verifySessionWithSpreadsheet(
   authToken?: string;
   expiresAt?: number;
   products?: Product[];
+  shiftOperators?: string[];
   error?: string;
 }> {
   const url = normalizeWebAppUrl(webAppUrl);
@@ -407,6 +413,7 @@ export async function verifySessionWithSpreadsheet(
       authToken?: string;
       expiresAt?: number;
       products?: Array<Partial<Product>>;
+      shiftOperators?: string[];
       error?: string;
     };
     if (!json.ok) {
@@ -424,6 +431,9 @@ export async function verifySessionWithSpreadsheet(
       expiresAt: json.expiresAt,
       products: Array.isArray(json.products)
         ? normalizeSheetProducts(json.products)
+        : undefined,
+      shiftOperators: Array.isArray(json.shiftOperators)
+        ? json.shiftOperators.map((n) => String(n).trim()).filter(Boolean)
         : undefined,
     };
   } catch (err) {
@@ -455,6 +465,7 @@ export async function pullProductsFromSpreadsheet(
 ): Promise<{
   ok: boolean;
   products: Product[];
+  shiftOperators?: string[];
   spreadsheetName?: string;
   error?: string;
 }> {
@@ -478,6 +489,7 @@ export async function pullProductsFromSpreadsheet(
       ok: boolean;
       spreadsheetName?: string;
       products?: Array<Partial<Product>>;
+      shiftOperators?: string[];
       error?: string;
     };
 
@@ -492,6 +504,9 @@ export async function pullProductsFromSpreadsheet(
     return {
       ok: true,
       products: normalizeSheetProducts(json.products),
+      shiftOperators: Array.isArray(json.shiftOperators)
+        ? json.shiftOperators.map((n) => String(n).trim()).filter(Boolean)
+        : undefined,
       spreadsheetName: json.spreadsheetName,
     };
   } catch (err) {
@@ -515,6 +530,7 @@ export async function fetchDashboardFromSpreadsheet(
   spreadsheetName?: string;
   products: Product[];
   sales: SaleRecord[];
+  shiftOperators?: string[];
   isDelta?: boolean;
   timestamp?: number;
   error?: string;
@@ -545,6 +561,7 @@ export async function fetchDashboardFromSpreadsheet(
       spreadsheetName?: string;
       products?: Array<Partial<Product>>;
       sales?: SaleRecord[];
+      shiftOperators?: string[];
       isDelta?: boolean;
       timestamp?: number;
       error?: string;
@@ -566,6 +583,9 @@ export async function fetchDashboardFromSpreadsheet(
       spreadsheetName: json.spreadsheetName,
       products,
       sales,
+      shiftOperators: Array.isArray(json.shiftOperators)
+        ? json.shiftOperators.map((n) => String(n).trim()).filter(Boolean)
+        : undefined,
       isDelta: Boolean(json.isDelta),
       timestamp: json.timestamp,
     };

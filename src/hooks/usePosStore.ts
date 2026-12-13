@@ -525,6 +525,22 @@ export function usePosStore(): PosStore {
     };
   }, []);
 
+  const mergeShiftOperators = useCallback(async (incomingNames?: string[]) => {
+    if (!incomingNames || incomingNames.length === 0) return;
+    const cleaned = incomingNames.map((n) => n.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    const currentOps = settingsRef.current.operators || [];
+    const mergedOps = Array.from(new Set([...currentOps, ...cleaned]));
+    if (mergedOps.length === currentOps.length) return;
+    const merged: BazaarSettings = {
+      ...settingsRef.current,
+      operators: mergedOps,
+    };
+    settingsRef.current = merged;
+    setSettings(merged);
+    await dbSaveSettings(merged, workspaceIdRef.current);
+  }, []);
+
   const applyAuthoritativeSheetProducts = useCallback(async (sheetProducts: Product[]) => {
     if (!sheetProducts || sheetProducts.length === 0) return;
     // Never overwrite products that have pending local edits in outbox
@@ -800,6 +816,9 @@ export function usePosStore(): PosStore {
         if (res.products?.length && productsRef.current === sentProducts && !checkoutLock.current) {
           await applyAuthoritativeSheetProducts(res.products);
         }
+        if (res.shiftOperators?.length) {
+          await mergeShiftOperators(res.shiftOperators);
+        }
 
         await persistSpreadsheetMeta({
           spreadsheetTitle: res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
@@ -817,7 +836,7 @@ export function usePosStore(): PosStore {
     } finally {
       writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
     }
-  }, [applyAuthoritativeSheetProducts, flushOutbox, persistSpreadsheetMeta]);
+  }, [applyAuthoritativeSheetProducts, flushOutbox, mergeShiftOperators, persistSpreadsheetMeta]);
 
   const reconcileSheetStock = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     const url = settingsRef.current.spreadsheet.webAppUrl.trim();
@@ -878,6 +897,9 @@ export function usePosStore(): PosStore {
 
       const startingProducts = productsRef.current;
       const res = await pullProductsFromSpreadsheet(url, getSheetReadAuth());
+      if (res.ok && res.shiftOperators?.length) {
+        await mergeShiftOperators(res.shiftOperators);
+      }
       if (
         res.ok &&
         res.products.length > 0 &&
@@ -905,6 +927,7 @@ export function usePosStore(): PosStore {
     flushOutbox,
     syncAllToSheet,
     getSheetReadAuth,
+    mergeShiftOperators,
     applyAuthoritativeSheetProducts,
     persistSpreadsheetMeta,
     refreshSyncBadge,
@@ -1557,6 +1580,10 @@ export function usePosStore(): PosStore {
         setProducts(merged);
       }
 
+      if (res.shiftOperators?.length) {
+        await mergeShiftOperators(res.shiftOperators);
+      }
+
       setSheetSyncError(null);
       await persistSpreadsheetMeta({
         spreadsheetTitle: res.spreadsheetName ?? settingsRef.current.spreadsheet.spreadsheetTitle,
@@ -1566,7 +1593,7 @@ export function usePosStore(): PosStore {
       refreshSyncBadge(null);
       return { ok: true, count: res.products.length };
     },
-    [applyAuthoritativeSheetProducts, getSheetReadAuth, persistSpreadsheetMeta, refreshSyncBadge]
+    [applyAuthoritativeSheetProducts, getSheetReadAuth, mergeShiftOperators, persistSpreadsheetMeta, refreshSyncBadge]
   );
 
   const saveAndSendCashCount = useCallback(
@@ -2087,6 +2114,9 @@ export function usePosStore(): PosStore {
           role: params.role,
           writeKey: hasWriteKey ? getSheetWriteKey(sheetUrl) : undefined,
         });
+        if (pulled.ok && pulled.shiftOperators?.length) {
+          await mergeShiftOperators(pulled.shiftOperators);
+        }
         if (pulled.ok && pulled.products.length > 0) {
           await applyAuthoritativeSheetProducts(pulled.products);
           await persistSpreadsheetMeta({ lastSyncedAt: Date.now(), lastSyncError: undefined });
@@ -2103,7 +2133,7 @@ export function usePosStore(): PosStore {
       refreshSyncBadge(warning ?? null);
       return { ok: true, warning };
     },
-    [applyAuthoritativeSheetProducts, persistSpreadsheetMeta, refreshSyncBadge]
+    [applyAuthoritativeSheetProducts, mergeShiftOperators, persistSpreadsheetMeta, refreshSyncBadge]
   );
 
   const unlockSavedSession = useCallback(

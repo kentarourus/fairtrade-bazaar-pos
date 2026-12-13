@@ -22,6 +22,8 @@ const SHEET_GROUP_SUMMARY = 'グループ別集計';
 const SHEET_SALES = '売上履歴';
 const SHEET_DAILY = '日別売上サマリー';
 const SHEET_CASH = '現金点検（金種表）';
+const SHEET_SHIFTS = 'シフト表';
+const SHEET_MANUAL_REG = '手入力レジ（予備・PC用）';
 
 const PRODUCT_DEFAULT_HEADERS = [
   '会社',
@@ -33,6 +35,7 @@ const PRODUCT_DEFAULT_HEADERS = [
   '単価',
   '仕入原価',
   '初期在庫',
+  '予定総額',
   '販売数',
   '残り在庫',
   '売上金額',
@@ -99,6 +102,7 @@ const PRODUCT_COL_ALIASES = {
   price: ['単価', '単価(円)', '価格', '価格(円)', '販売価格'],
   costPrice: ['仕入原価', '原価', '仕入単価', '仕入れ単価'],
   initialStock: ['初期在庫', '数量', '仕入数', '仕入れ数'],
+  expectedTotal: ['予定総額', '予定金額', '仕入予定額'],
   soldQty: ['販売数', '売上数', '売れた数'],
   stock: ['残り在庫', '残り数量', '現在在庫', '在庫', '在庫数'],
   revenue: ['売上金額', '売上金額(円)', '売上'],
@@ -282,6 +286,7 @@ function onOpen() {
       .createMenu('🛒 フェアトレードPOS')
       .addItem('集計シートを再計算（グループ別・日別・販売数）', 'recalculateAllSummariesFromMenu')
       .addItem('初期シート構成を準備（既存データは維持）', 'ensureAllSheetsFromMenu')
+      .addItem('予備の手入力レジ（未取込分）を売上履歴へ反映', 'importManualRegisterFromMenu')
       .addItem('売上履歴から残り在庫を整合リカバリ', 'reconcileStockFromMenu')
       .addToUi();
   } catch (_) {}
@@ -305,6 +310,11 @@ function reconcileStockFromMenu() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   reconcileProductStockFromHistory_(ss);
   recalculateDerivedViews_(ss);
+}
+
+function importManualRegisterFromMenu() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  importManualRegister_(ss);
 }
 
 function onEdit(e) {
@@ -392,6 +402,7 @@ function doGet(e) {
         ok: true,
         spreadsheetName: ss.getName(),
         products: products,
+        shiftOperators: readShiftOperatorsFromSheet_(ss),
         timestamp: Date.now(),
       });
     }
@@ -415,6 +426,7 @@ function doGet(e) {
         spreadsheetName: ss.getName(),
         products: products,
         sales: sales,
+        shiftOperators: readShiftOperatorsFromSheet_(ss),
         isDelta: isDelta,
         timestamp: Date.now(),
       });
@@ -463,6 +475,7 @@ function doPost(e) {
         expiresAt: tokenInfo.expiresAt,
         role: tokenInfo.role,
         products: readProductsFromSheet_(ssRead),
+        shiftOperators: readShiftOperatorsFromSheet_(ssRead),
       });
     }
 
@@ -475,6 +488,7 @@ function doPost(e) {
         ok: true,
         spreadsheetName: ssRead.getName(),
         products: readProductsFromSheet_(ssRead),
+        shiftOperators: readShiftOperatorsFromSheet_(ssRead),
         timestamp: Date.now(),
       });
     }
@@ -497,6 +511,7 @@ function doPost(e) {
         spreadsheetName: ssRead.getName(),
         products: products,
         sales: sales,
+        shiftOperators: readShiftOperatorsFromSheet_(ssRead),
         isDelta: isDelta,
         timestamp: Date.now(),
       });
@@ -568,6 +583,7 @@ function doPost(e) {
         ok: true,
         spreadsheetName: ss.getName(),
         products: latestProducts,
+        shiftOperators: readShiftOperatorsFromSheet_(ss),
         oversoldWarnings: oversoldWarnings,
         syncedProducts: latestProducts.length,
         syncedSales: incomingSales.length,
@@ -666,6 +682,18 @@ function doPost(e) {
         ok: true,
         spreadsheetName: ss.getName(),
         products: readProductsFromSheet_(ss),
+      });
+    }
+
+    if (action === 'importManualRegister') {
+      const imported = importManualRegister_(ss);
+      return jsonOutput({
+        ok: imported.ok,
+        spreadsheetName: ss.getName(),
+        importedCount: imported.importedCount || 0,
+        oversoldWarnings: imported.oversoldWarnings || [],
+        products: imported.products || readProductsFromSheet_(ss),
+        error: imported.error,
       });
     }
 
@@ -860,6 +888,13 @@ function upsertSingleProductRow_(ss, product, options) {
       safeSetCellValue_(sheet, existingRow, colMap.costPrice, Number(product.costPrice || 0), '¥#,##0');
     }
     safeSetCellValue_(sheet, existingRow, colMap.initialStock, Number(product.initialStock || 0));
+    safeSetCellValue_(
+      sheet,
+      existingRow,
+      colMap.expectedTotal,
+      Number(product.price || 0) * Number(product.initialStock || 0),
+      '¥#,##0'
+    );
     safeSetCellValue_(sheet, existingRow, colMap.stock, Number(product.stock || 0));
     safeSetCellValue_(sheet, existingRow, colMap.countryName, product.countryName || '');
     safeSetCellValue_(sheet, existingRow, colMap.region, product.region || '');
@@ -889,6 +924,7 @@ function upsertSingleProductRow_(ss, product, options) {
   setAt(colMap.price, Number(product.price || 0));
   setAt(colMap.costPrice, Number(product.costPrice || 0));
   setAt(colMap.initialStock, Number(product.initialStock || 0));
+  setAt(colMap.expectedTotal, Number(product.price || 0) * Number(product.initialStock || 0));
   setAt(colMap.soldQty, 0);
   setAt(colMap.stock, Number(product.stock || 0));
   setAt(colMap.revenue, 0);
@@ -905,6 +941,7 @@ function upsertSingleProductRow_(ss, product, options) {
   sheet.getRange(nextRow, 1, 1, lastCol).setValues([newRow]);
   if (colMap.price) sheet.getRange(nextRow, colMap.price).setNumberFormat('¥#,##0');
   if (colMap.costPrice) sheet.getRange(nextRow, colMap.costPrice).setNumberFormat('¥#,##0');
+  if (colMap.expectedTotal) sheet.getRange(nextRow, colMap.expectedTotal).setNumberFormat('¥#,##0');
   if (colMap.revenue) sheet.getRange(nextRow, colMap.revenue).setNumberFormat('¥#,##0');
   return nextRow;
 }
@@ -1536,4 +1573,236 @@ function readSalesFromSheet_(ss) {
     .sort(function (a, b) {
       return b.timestamp - a.timestamp;
     });
+}
+
+// ============================================================
+// シフト表からの担当者自動抽出 & 予備手入力レジ一括取込
+// ============================================================
+
+function readShiftOperatorsFromSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_SHIFTS);
+  if (!sheet) {
+    const sheets = ss.getSheets ? ss.getSheets() : [];
+    for (let i = 0; i < sheets.length; i++) {
+      if (sheets[i].getName().indexOf('シフト') !== -1) {
+        sheet = sheets[i];
+        break;
+      }
+    }
+  }
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  const lastRow = sheet.getLastRow();
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const scanRows = Math.min(5, lastRow);
+  const grid = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+
+  const headerRegex = /^(氏名|名前|担当者|担当者名|ボランティア氏名|スタッフ氏名)$/;
+  const skipValueRegex = /^(氏名|名前|担当者|4桁番号|４桁番号|時間|時間帯|例|記入例|※|\-)$/;
+  const nameCols = [];
+
+  for (let r = 0; r < scanRows; r++) {
+    for (let c = 0; c < lastCol; c++) {
+      const cellStr = String(grid[r][c] || '').replace(/\s+/g, '').trim();
+      if (headerRegex.test(cellStr)) {
+        nameCols.push({ colIdx: c, startRowIdx: r + 1 });
+      }
+    }
+  }
+
+  if (nameCols.length === 0) return [];
+
+  const seen = {};
+  const result = [];
+  nameCols.forEach(function (info) {
+    for (let r = info.startRowIdx; r < lastRow; r++) {
+      const raw = String(grid[r][info.colIdx] || '').trim();
+      if (!raw) continue;
+      if (/^\d+$/.test(raw)) continue;
+      if (raw.indexOf('※') === 0 || raw.indexOf('例:') === 0 || raw.indexOf('例：') === 0) continue;
+      if (skipValueRegex.test(raw.replace(/\s+/g, ''))) continue;
+      if (raw.length > 30) continue;
+      if (!seen[raw]) {
+        seen[raw] = true;
+        result.push(raw);
+      }
+      if (result.length >= 60) return;
+    }
+  });
+
+  return result;
+}
+
+function importManualRegister_(ss) {
+  const sheet = ss.getSheetByName(SHEET_MANUAL_REG);
+  if (!sheet) {
+    return {
+      ok: false,
+      importedCount: 0,
+      error: '「' + SHEET_MANUAL_REG + '」シートが見つかりません。',
+    };
+  }
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 6) {
+    return { ok: true, importedCount: 0, oversoldWarnings: [], products: readProductsFromSheet_(ss) };
+  }
+
+  const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
+  const existingProductLastRow = pSheet.getLastRow();
+  const existingProducts = readProductsFromSheet_(ss);
+  const byProductCode = {};
+  existingProducts.forEach(function (p) {
+    if (p.productCode) byProductCode[String(p.productCode).trim()] = p;
+  });
+
+  const lastCol = Math.max(17, sheet.getLastColumn());
+  const defaultDateRaw = sheet.getRange(2, 3).getValue();
+  const defaultDate =
+    defaultDateRaw instanceof Date
+      ? formatDateTime_(defaultDateRaw.getTime()).slice(0, 10).replace(/\//g, '-')
+      : String(defaultDateRaw || '').trim() || formatDateTime_(Date.now()).slice(0, 10).replace(/\//g, '-');
+
+  const ptDefaultPrices = [534, 972, 560, 1188, 259];
+  const priceRow = sheet.getRange(4, 4, 1, 5).getValues()[0];
+  const ptPrices = priceRow.map(function (v, idx) {
+    const n = parseNumber_(v);
+    return n > 0 ? n : ptDefaultPrices[idx];
+  });
+  const ptMeta = [
+    { group: 'チョコ・板チョコ', name: '板チョコ（手入力レジ）', variant: '手入力' },
+    { group: 'チョコ・フィリング', name: 'フィリング（手入力レジ）', variant: '手入力' },
+    { group: 'チョコ・ミニチョコセット', name: 'ミニチョコセット（手入力レジ）', variant: '手入力' },
+    { group: 'コーヒー・紅茶', name: 'フェアトレードコーヒー（手入力レジ）', variant: '手入力' },
+    { group: 'ドライマンゴー・食品', name: 'ドライマンゴー（手入力レジ）', variant: '手入力' },
+  ];
+
+  const rows = sheet.getRange(6, 1, lastRow - 5, lastCol).getValues();
+  let importedCount = 0;
+  const oversoldWarnings = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const rNum = 6 + i;
+    const row = rows[i];
+    const importedStatus = String(row[16] || '').trim();
+    if (importedStatus) continue;
+
+    const qtys = [0, 1, 2, 3, 4].map(function (idx) {
+      return Math.max(0, Math.round(parseNumber_(row[3 + idx])));
+    });
+    const codes = [8, 9, 10]
+      .map(function (cIdx) {
+        return String(row[cIdx] || '').trim();
+      })
+      .filter(Boolean);
+    const otherAmt = Math.max(0, Math.round(parseNumber_(row[11])));
+
+    const hasInput =
+      qtys.some(function (q) {
+        return q > 0;
+      }) ||
+      codes.length > 0 ||
+      otherAmt > 0;
+    if (!hasInput) continue;
+
+    const items = [];
+    qtys.forEach(function (q, idx) {
+      if (q <= 0) return;
+      const unitPrice = ptPrices[idx];
+      items.push({
+        productId: 'manual-pt-' + idx,
+        jan: '',
+        company: 'People Tree',
+        group: ptMeta[idx].group,
+        variant: ptMeta[idx].variant,
+        name: ptMeta[idx].name,
+        price: unitPrice,
+        quantity: q,
+        subtotal: unitPrice * q,
+        countryName: '',
+        category: ptMeta[idx].group,
+      });
+    });
+
+    codes.forEach(function (code) {
+      const matched = byProductCode[code];
+      const unitPrice = matched ? Number(matched.price || 0) : 0;
+      items.push({
+        productId: matched ? matched.id : 'manual-code-' + code,
+        jan: matched ? matched.jan || '' : '',
+        productCode: code,
+        company: matched ? matched.company : 'シャプラニール',
+        group: matched ? matched.group : '手入力雑貨',
+        variant: matched ? matched.variant || '' : '',
+        name: matched ? matched.name : '商品番号 ' + code,
+        price: unitPrice,
+        quantity: 1,
+        subtotal: unitPrice,
+        countryName: matched ? matched.countryName || '' : '',
+        category: matched ? matched.group : '手入力雑貨',
+      });
+    });
+
+    if (otherAmt > 0) {
+      items.push({
+        productId: 'manual-other',
+        jan: '',
+        company: 'その他',
+        group: 'その他',
+        variant: '',
+        name: '手入力その他商品',
+        price: otherAmt,
+        quantity: 1,
+        subtotal: otherAmt,
+        countryName: '',
+        category: 'その他',
+      });
+    }
+
+    const totalAmt = items.reduce(function (sum, it) {
+      return sum + Number(it.subtotal || 0);
+    }, 0);
+    const receivedAmt = Math.max(0, Math.round(parseNumber_(row[13])));
+    const noNum = Math.round(parseNumber_(row[0])) || (rNum - 5);
+    const bDateRaw = row[1];
+    const bDate =
+      bDateRaw instanceof Date
+        ? formatDateTime_(bDateRaw.getTime()).slice(0, 10).replace(/\//g, '-')
+        : String(bDateRaw || '').trim() || defaultDate;
+    const operatorName = String(row[2] || '').trim() || '手入力レジ';
+    const ts = Date.parse(bDate + 'T12:00:00+09:00') || Date.now();
+
+    const sale = {
+      id: 'manual-row-' + rNum,
+      receiptNo: 'M-' + ('0000' + noNum).slice(-4),
+      registerId: 'MANUAL',
+      operatorName: operatorName,
+      businessDate: bDate,
+      timestamp: ts,
+      status: 'completed',
+      items: items,
+      totalAmount: totalAmt,
+      receivedAmount: receivedAmt,
+      changeAmount: receivedAmt > 0 ? receivedAmt - totalAmt : 0,
+    };
+
+    const warns = mergeSale_(ss, sale, existingProductLastRow);
+    warns.forEach(function (w) {
+      oversoldWarnings.push(w);
+    });
+
+    sheet.getRange(rNum, 17).setValue('取込済');
+    importedCount += 1;
+  }
+
+  if (importedCount > 0) {
+    recalculateProductSalesColsFromHistory_(ss);
+    recalculateDerivedViews_(ss);
+  }
+
+  return {
+    ok: true,
+    importedCount: importedCount,
+    oversoldWarnings: oversoldWarnings,
+    products: readProductsFromSheet_(ss),
+  };
 }

@@ -26,7 +26,7 @@ function createGasTestHarness() {
       return this.rows.length;
     }
     getLastColumn() {
-      return Math.max(0, ...this.rows.map((r) => r.length));
+      return this.rows.reduce((max, r) => Math.max(max, r ? r.length : 0), 0);
     }
     clearContents() {
       this.rows = [];
@@ -123,7 +123,7 @@ function createGasTestHarness() {
   const get = (parameter: Record<string, unknown>) =>
     (cx.doGet as (e: unknown) => Record<string, unknown>)({ parameter });
 
-  return { post, get, props, sheets };
+  return { post, get, props, sheets, ss };
 }
 
 describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Template', () => {
@@ -364,20 +364,164 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     vi.unstubAllGlobals();
   });
 
-  it('9. 生成されたスプレッドシート雛形(.xlsx)が6シート構成と数式を備えている', async () => {
+  it('9. 生成されたスプレッドシート雛形(.xlsx)が9シート統合構成・数式整合・書式を備えている', async () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile('public/templates/fairtrade-bazaar-pos-template.xlsx');
     expect(wb.worksheets.map((w) => w.name)).toEqual([
       'はじめに（導入ガイド）',
+      'シフト表',
+      '全体収支・精算まとめ',
       '商品マスタ・在庫',
       'グループ別集計',
       '売上履歴',
       '日別売上サマリー',
       '現金点検（金種表）',
+      '手入力レジ（予備・PC用）',
     ]);
+
+    // Check every formula across all sheets has no double '=' and no invalid ref
+    for (const ws of wb.worksheets) {
+      ws.eachRow((row) => {
+        row.eachCell((cell) => {
+          const val = cell.value as { formula?: string } | null;
+          if (val && typeof val === 'object' && typeof val.formula === 'string') {
+            expect(val.formula.startsWith('=')).toBe(false);
+          }
+        });
+      });
+    }
+
+    // Check シフト表
+    const shiftSheet = wb.getWorksheet('シフト表')!;
+    expect(shiftSheet.getRow(2).getCell(3).value).toBe('氏名');
+    expect(shiftSheet.getRow(2).getCell(7).value).toBe('氏名');
+    expect(shiftSheet.getRow(3).getCell(2).numFmt).toBe('@');
+    const n3 = shiftSheet.getRow(3).getCell(14).value as { formula?: string };
+    expect(n3.formula).toBe('COUNTA(C3:C27)');
+
+    // Check 全体収支・精算まとめ
+    const summarySheet = wb.getWorksheet('全体収支・精算まとめ')!;
+    const b4 = summarySheet.getRow(4).getCell(2).value as { formula?: string };
+    expect(b4.formula).toContain("'商品マスタ・在庫'!$J$2:$J$500");
+    const b5 = summarySheet.getRow(5).getCell(2).value as { formula?: string };
+    expect(b5.formula).toContain('SUMIFS');
+    const b6 = summarySheet.getRow(6).getCell(2).value as { formula?: string };
+    expect(b6.formula).toContain("'手入力レジ（予備・PC用）'");
+    const h22 = summarySheet.getRow(22).getCell(8).value as { formula?: string };
+    expect(h22.formula).toBe('H20-H21');
+
+    // Check 商品マスタ・在庫 (19 cols & blank entry rows free of formulas)
     const pSheet = wb.getWorksheet('商品マスタ・在庫')!;
+    expect(pSheet.getRow(1).getCell(10).value).toBe('予定総額');
     expect(pSheet.getRow(2).getCell(6).value).toBe('4524295004032');
     const j2 = pSheet.getRow(2).getCell(10).value as { formula?: string };
-    expect(j2.formula).toContain('SUMIFS');
+    expect(j2.formula).toBe('G2*I2');
+    const k2 = pSheet.getRow(2).getCell(11).value as { formula?: string };
+    expect(k2.formula).toContain('SUMIFS');
+    const m2 = pSheet.getRow(2).getCell(13).value as { formula?: string };
+    expect(m2.formula).toContain('SUMIFS');
+    expect(pSheet.getRow(50).getCell(11).value).toBeNull();
+    expect(pSheet.getRow(50).getCell(6).numFmt).toBe('@');
+
+    // Check グループ別集計 references updated columns (I, K, L, M)
+    const gSheet = wb.getWorksheet('グループ別集計')!;
+    const gD2 = gSheet.getRow(2).getCell(4).value as { formula?: string };
+    const gE2 = gSheet.getRow(2).getCell(5).value as { formula?: string };
+    const gG2 = gSheet.getRow(2).getCell(7).value as { formula?: string };
+    expect(gD2.formula).toContain('$I$2:$I$500');
+    expect(gE2.formula).toContain('$K$2:$K$500');
+    expect(gG2.formula).toContain('$M$2:$M$500');
+
+    // Check 手入力レジ（予備・PC用）
+    const mSheet = wb.getWorksheet('手入力レジ（予備・PC用）')!;
+    expect(mSheet.getRow(4).getCell(4).value).toBe(534);
+    expect(mSheet.getRow(4).getCell(5).value).toBe(972);
+    expect(mSheet.getRow(4).getCell(6).value).toBe(560);
+    const m6 = mSheet.getRow(6).getCell(13).value as { formula?: string };
+    expect(m6.formula).toContain("VLOOKUP(I6&\"\",'商品マスタ・在庫'!$E$2:$G$500,3,FALSE)");
+    const p6 = mSheet.getRow(6).getCell(16).value as { formula?: string };
+    expect(p6.formula).toContain("INDEX('商品マスタ・在庫'!$C$2:$C$500");
+  });
+
+  it('10. Code.gs シフト表の担当者自動抽出・プライバシー保護・予備手入力レジ一括取込(冪等)が機能する', async () => {
+    const { post, get, ss } = createGasTestHarness();
+    const passHash = await computeSessionPassHash('2026', 'bazaar2026', 'join');
+
+    // Setup シフト表
+    const shiftSheet = ss.insertSheet('シフト表');
+    shiftSheet.getRange(1, 1, 1, 11).setValues([
+      ['12月15日', '', '', '', '時間', '12月18日', '', '12月19日', '', '12月22日', ''],
+    ]);
+    shiftSheet.getRange(2, 1, 1, 11).setValues([
+      ['時間', '4桁番号', '氏名', '', '時間帯', '4桁番号', '氏名', '4桁番号', '氏名', '4桁番号', '氏名'],
+    ]);
+    shiftSheet.getRange(3, 1, 3, 11).setValues([
+      ['準備', '0123', '佐藤 太郎', '', '前半', '2345', '鈴木 花子', '0123', '佐藤 太郎', '', '※記入例'],
+      ['準備', '9999', '1234', '', '前半', '3456', '高橋 健', '', '', '', ''],
+      ['準備', '', '', '', '前半', '', '', '', '', '', ''],
+    ]);
+
+    // ping MUST NOT expose shiftOperators before auth!
+    const pingRes = get({ action: 'ping' });
+    expect(pingRes.ok).toBe(true);
+    expect(pingRes.shiftOperators).toBeUndefined();
+
+    // Register session and pull products
+    post({
+      action: 'registerSession',
+      writeKey: 'secret-write-key',
+      code4: '2026',
+      passHash,
+    });
+    post({
+      action: 'syncAll',
+      writeKey: 'secret-write-key',
+      products: [
+        {
+          id: 'sn-8303',
+          company: 'シャプラニール',
+          group: 'ジュートバッグ',
+          name: 'ジュートバッグ（ねこ）',
+          productCode: '8303',
+          price: 1300,
+          initialStock: 2,
+          stock: 2,
+          updatedAt: 1000,
+        },
+      ],
+      sales: [],
+    });
+
+    const ver = post({ action: 'verifySession', code4: '2026', passHash, role: 'register' });
+    expect(ver.ok).toBe(true);
+    expect(ver.shiftOperators).toEqual(['佐藤 太郎', '鈴木 花子', '高橋 健']);
+
+    // Setup 手入力レジ（予備・PC用）
+    const manualSheet = ss.insertSheet('手入力レジ（予備・PC用）');
+    manualSheet.getRange(2, 3).setValue('2026-12-18');
+    manualSheet.getRange(4, 4, 1, 5).setValues([[534, 972, 560, 1188, 259]]);
+    manualSheet.getRange(6, 1, 1, 17).setValues([
+      [1, '', '佐藤 太郎', 2, '', '', '', '', '8303', '', '', '', 2368, 3000, 632, 'ジュートバッグ（ねこ）', ''],
+    ]);
+
+    // Import manual register sales via GAS action
+    const imp1 = post({ action: 'importManualRegister', writeKey: 'secret-write-key' });
+    expect(imp1.ok).toBe(true);
+    expect(imp1.importedCount).toBe(1);
+    const updatedProducts = imp1.products as Array<{ productCode?: string; stock: number }>;
+    const bag = updatedProducts.find((p) => p.productCode === '8303')!;
+    expect(bag.stock).toBe(1);
+
+    // Check Q6 was marked 取込済 and second run is idempotent (importedCount = 0)
+    expect(manualSheet.getRange(6, 17).getValue()).toBe('取込済');
+    const imp2 = post({ action: 'importManualRegister', writeKey: 'secret-write-key' });
+    expect(imp2.ok).toBe(true);
+    expect(imp2.importedCount).toBe(0);
+
+    // Dashboard read reflects the manual sale (2368 yen)
+    const dashRes = get({ action: 'getDashboard', authToken: ver.authToken });
+    expect(dashRes.ok).toBe(true);
+    const sales = dashRes.sales as Array<{ receiptNo: string; totalAmount: number; operatorName: string }>;
+    expect(sales.some((s) => s.receiptNo === 'M-0001' && s.totalAmount === 2368 && s.operatorName === '佐藤 太郎')).toBe(true);
   });
 });

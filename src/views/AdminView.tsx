@@ -1578,8 +1578,10 @@ export function AdminView({
                     Googleスプレッドシート リアルタイム連携（無料・インストール不要）
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                    Google Apps Script（GAS）をスプレッドシートに貼り付けるだけで、会計確定・取消・在庫変更のたびに以下の5シートがリアルタイム自動更新されます。
-                    <strong>スプレッドシートを直接編集（商品追加・価格/在庫修正・メモ列追加・数式入力）しても壊れず、15秒ごとにPOS側へも自動反映されます。</strong>
+                    Google Apps Script（GAS）をスプレッドシートに貼り付けるだけで、会計確定・取消・在庫変更のたびにリアルタイム自動更新されます。
+                    <strong>
+                      昨年の実績シート（シフト表・全体収支＆金種突合・手入力予備レジ）と統合されており、「シフト表」の氏名欄はPOS担当者リストへ自動連携、商品追加や価格/在庫修正も15秒ごとにPOS側へ反映されます。
+                    </strong>
                   </p>
                 </div>
                 <span
@@ -1595,14 +1597,17 @@ export function AdminView({
                 </span>
               </div>
 
-              {/* 5 Auto-created Sheets preview */}
-              <div className="mt-4 grid gap-2 sm:grid-cols-5">
+              {/* 8 Functional Sheets preview (plus 導入ガイド) */}
+              <div className="mt-4 grid gap-2 sm:grid-cols-4">
                 {[
-                  { name: '商品マスタ・在庫', desc: '種類・フレーバー別の残在庫と売上' },
+                  { name: 'シフト表', desc: '4桁番号＋氏名・人数自動計＆POS担当者自動連携' },
+                  { name: '全体収支・精算まとめ', desc: '予定総額・達成率・団体別精算・1円〜1万円金種突合' },
+                  { name: '商品マスタ・在庫', desc: '種類別・品番/JAN・予定総額・残在庫と売上' },
                   { name: 'グループ別集計', desc: '板チョコ計・フィリング計等の自動集計' },
-                  { name: '売上履歴', desc: '全会計明細と取消ステータス' },
+                  { name: '売上履歴', desc: '全会計明細と取消ステータスを自動追記' },
                   { name: '日別売上サマリー', desc: '複数日開催の売上推移と会社別内訳' },
-                  { name: '現金点検（金種表）', desc: '1円〜1万円カウントと過不足照合' },
+                  { name: '現金点検（金種表）', desc: 'POSレジ締め金種カウントと過不足履歴ログ' },
+                  { name: '手入力レジ（予備・PC用）', desc: '商品番号VLOOKUP・お釣り自動計算＆履歴一括取込' },
                 ].map((s) => (
                   <div
                     key={s.name}
