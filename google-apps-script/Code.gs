@@ -1,17 +1,20 @@
 /**
  * フェアトレードバザー POS - Googleスプレッドシート双方向リアルタイム連携スクリプト (GAS)
  *
- * 【スプレッドシートの直接編集に対応した安全設計】
- * - 「商品マスタ・在庫」「売上履歴」は全消去（clearContents）しません。
- * - 1行目の見出し名から列位置を自動判別するため、列の並び替えやメモ列の追加をしても壊れません。
- * - セルに数式（=SUM 等）が入っている場合は数式を保護し、上書きしません。
- * - 「会社」列を2行目以降空白（上の行と同じ）にしても自動継承し、商品IDが空の新商品行も自動で認識します。
- * - シートを直接編集すると onEdit が動き、「グループ別集計」「日別売上サマリー」も自動更新されます。
+ * 【セキュリティ・安全設計】
+ * - 書き込み系（syncAll / recordSale / cancelSale / upsertProduct / deleteProduct / recordCashCount / registerSession）
+ *   はすべてスクリプトプロパティ `POS_WRITE_KEY` を必須検証します。
+ * - 閲覧系（pullProducts / getDashboard）も、`POS_SESSION_PASS_HASH` が登録されている場合は
+ *   有効期限付き認証トークン（authToken）または 4桁コード＋パスワードハッシュ／書き込みキーの認証を必須とし、
+ *   端末ロール（scanner / customer / dashboard / register / admin）に応じて取得範囲を制限します。
+ * - 「商品マスタ・在庫」「売上履歴」は全消去（clearContents）せず、1行目見出しから列位置を自動判別し数式を保護します。
+ * - 会計・取消時は該当取引のみの差分送信に対応し、複数レジによる過剰販売（在庫マイナス）を検知して返却します。
  *
  * 【導入・更新手順】
  * 1. Googleスプレッドシート →「拡張機能」→「Apps Script」に貼り付けて保存
- * 2. 初回は「デプロイ」→「新しいデプロイ」（種類: ウェブアプリ / アクセスできるユーザー: 全員）
- *    ※既にデプロイ済みの場合は「デプロイ」→「デプロイを管理」→ 鉛筆アイコン → バージョン「新バージョン」で更新するとURLを変えずに反映できます。
+ * 2. 「プロジェクトの設定」→「スクリプト プロパティ」に `POS_WRITE_KEY` を登録
+ * 3. 「デプロイ」→「新しいデプロイ」（ウェブアプリ / アクセスできるユーザー: 全員）
+ *    ※既存デプロイの更新は「デプロイを管理」→ 鉛筆アイコン →「新バージョン」
  */
 
 const SHEET_PRODUCTS = '商品マスタ・在庫';
@@ -28,6 +31,7 @@ const PRODUCT_DEFAULT_HEADERS = [
   '商品番号',
   'JANコード',
   '単価',
+  '仕入原価',
   '初期在庫',
   '販売数',
   '残り在庫',
@@ -36,11 +40,14 @@ const PRODUCT_DEFAULT_HEADERS = [
   '地域',
   'ストーリー',
   '認証ラベル',
+  '最終更新',
   '商品ID',
 ];
 
 const SALES_DEFAULT_HEADERS = [
   '取引番号',
+  'レジ番号',
+  '担当者',
   '開催日',
   '会計日時',
   'ステータス',
@@ -62,6 +69,8 @@ const SALES_DEFAULT_HEADERS = [
 const CASH_DEFAULT_HEADERS = [
   '点検日時',
   '開催日',
+  'レジ番号',
+  '担当者',
   '1円玉',
   '5円玉',
   '10円玉',
@@ -88,6 +97,7 @@ const PRODUCT_COL_ALIASES = {
   productCode: ['商品番号', '品番', 'コード'],
   jan: ['JANコード', 'JAN', 'バーコード'],
   price: ['単価', '単価(円)', '価格', '価格(円)', '販売価格'],
+  costPrice: ['仕入原価', '原価', '仕入単価', '仕入れ単価'],
   initialStock: ['初期在庫', '数量', '仕入数', '仕入れ数'],
   soldQty: ['販売数', '売上数', '売れた数'],
   stock: ['残り在庫', '残り数量', '現在在庫', '在庫', '在庫数'],
@@ -96,11 +106,14 @@ const PRODUCT_COL_ALIASES = {
   region: ['地域', 'エリア'],
   story: ['ストーリー', '説明', 'フェアトレードストーリー'],
   badges: ['認証ラベル', 'ラベル', '認証'],
+  updatedAt: ['最終更新', '更新日時', 'updatedAt'],
   id: ['商品ID', 'ID'],
 };
 
 const SALES_COL_ALIASES = {
   receiptNo: ['取引番号', '伝票番号', 'レシート番号'],
+  registerId: ['レジ番号', 'レジ', '端末'],
+  operatorName: ['担当者', '担当', 'スタッフ'],
   businessDate: ['開催日', '日付', '営業日'],
   dateTime: ['会計日時', '日時', '時刻'],
   status: ['ステータス', '状態'],
@@ -120,6 +133,146 @@ const SALES_COL_ALIASES = {
 };
 
 // ============================================================
+// Auth Token Signing & Read Authorization Helpers
+// ============================================================
+
+function getOrCreateTokenSecret_(props) {
+  let secret = props.getProperty('POS_TOKEN_SECRET');
+  if (!secret) {
+    secret =
+      'tok-' +
+      Date.now().toString(36) +
+      '-' +
+      Math.random().toString(36).slice(2) +
+      Math.random().toString(36).slice(2);
+    try {
+      props.setProperty('POS_TOKEN_SECRET', secret);
+    } catch (_) {}
+  }
+  return secret;
+}
+
+function simpleHmacHex_(secret, message) {
+  if (typeof Utilities !== 'undefined' && Utilities.computeHmacSha256Signature) {
+    const sig = Utilities.computeHmacSha256Signature(message, secret);
+    return sig
+      .map(function (b) {
+        const v = b < 0 ? b + 256 : b;
+        return (v < 16 ? '0' : '') + v.toString(16);
+      })
+      .join('');
+  }
+  // Fallback for local VM unit tests where GAS Utilities is absent
+  let h1 = 0x811c9dc5;
+  const full = secret + '|' + message;
+  for (let i = 0; i < full.length; i++) {
+    h1 ^= full.charCodeAt(i);
+    h1 = Math.imul(h1, 16777619);
+  }
+  return ('00000000' + (h1 >>> 0).toString(16)).slice(-8);
+}
+
+function issueAuthToken_(props, role, ttlMs) {
+  const safeRole =
+    role === 'admin' || role === 'register' || role === 'dashboard' || role === 'scanner' || role === 'customer'
+      ? role
+      : 'dashboard';
+  const expiresAt = Date.now() + (ttlMs || 12 * 60 * 60 * 1000); // 12 hours
+  const code4 = props.getProperty('POS_SESSION_CODE') || '0000';
+  const payload = safeRole + '.' + code4 + '.' + expiresAt;
+  const sig = simpleHmacHex_(getOrCreateTokenSecret_(props), payload);
+  return {
+    authToken: payload + '.' + sig,
+    expiresAt: expiresAt,
+    role: safeRole,
+  };
+}
+
+function verifyAuthToken_(props, token) {
+  if (!token || typeof token !== 'string') return { ok: false, role: null };
+  const parts = token.split('.');
+  if (parts.length !== 4) return { ok: false, role: null };
+  const role = parts[0];
+  const code4 = parts[1];
+  const expiresAt = Number(parts[2] || 0);
+  const sig = parts[3];
+  if (!expiresAt || Date.now() > expiresAt) {
+    return { ok: false, role: null, expired: true };
+  }
+  const storedCode = props.getProperty('POS_SESSION_CODE') || '';
+  if (storedCode && code4 !== storedCode) {
+    return { ok: false, role: null };
+  }
+  const expectedSig = simpleHmacHex_(
+    getOrCreateTokenSecret_(props),
+    role + '.' + code4 + '.' + expiresAt
+  );
+  if (sig !== expectedSig) {
+    return { ok: false, role: null };
+  }
+  return { ok: true, role: role, expiresAt: expiresAt };
+}
+
+/**
+ * Authorizes read operations (pullProducts / getDashboard).
+ * If POS_SESSION_PASS_HASH is set, unauthenticated reads are denied!
+ */
+function authorizeRead_(props, params, requiredScope) {
+  const expectedWriteKey = props.getProperty('POS_WRITE_KEY') || '';
+  const suppliedWriteKey = String((params && params.writeKey) || '').trim();
+  if (expectedWriteKey && suppliedWriteKey && suppliedWriteKey === expectedWriteKey) {
+    return { ok: true, role: 'admin' };
+  }
+
+  const storedCode = props.getProperty('POS_SESSION_CODE') || '';
+  const storedHash = props.getProperty('POS_SESSION_PASS_HASH') || '';
+
+  // Token-based check first
+  const suppliedToken = String((params && params.authToken) || '').trim();
+  if (suppliedToken) {
+    const check = verifyAuthToken_(props, suppliedToken);
+    if (!check.ok) {
+      return {
+        ok: false,
+        error: check.expired
+          ? '閲覧認証トークンの有効期限が切れました。再同期してください。'
+          : '閲覧認証トークンが無効です。',
+      };
+    }
+    if (requiredScope === 'dashboard' && (check.role === 'scanner' || check.role === 'customer')) {
+      return {
+        ok: false,
+        error: 'この端末ロール（' + check.role + '）には売上履歴の閲覧権限がありません。',
+      };
+    }
+    return { ok: true, role: check.role };
+  }
+
+  // Fallback direct (code4 + passHash) check
+  const reqCode = String((params && params.code4) || '').trim();
+  const reqHash = String((params && params.passHash) || '').trim();
+  const reqRole = String((params && params.role) || 'dashboard').trim();
+  if (storedCode && storedHash) {
+    if (reqCode === storedCode && reqHash === storedHash) {
+      if (requiredScope === 'dashboard' && (reqRole === 'scanner' || reqRole === 'customer')) {
+        return {
+          ok: false,
+          error: 'この端末ロールには売上履歴の閲覧権限がありません。',
+        };
+      }
+      return { ok: true, role: reqRole };
+    }
+    return {
+      ok: false,
+      error: 'スプレッドシートの閲覧認証が必要です（4桁コードとパスワードでログインしてください）。',
+    };
+  }
+
+  // Session password not yet configured on sheet: allow legacy read for initial setup
+  return { ok: true, role: 'dashboard' };
+}
+
+// ============================================================
 // Spreadsheet UI Menu & Direct Edit Trigger (onEdit)
 // ============================================================
 
@@ -129,6 +282,7 @@ function onOpen() {
       .createMenu('🛒 フェアトレードPOS')
       .addItem('集計シートを再計算（グループ別・日別・販売数）', 'recalculateAllSummariesFromMenu')
       .addItem('初期シート構成を準備（既存データは維持）', 'ensureAllSheetsFromMenu')
+      .addItem('売上履歴から残り在庫を整合リカバリ', 'reconcileStockFromMenu')
       .addToUi();
   } catch (_) {}
 }
@@ -147,10 +301,12 @@ function recalculateAllSummariesFromMenu() {
   recalculateDerivedViews_(ss);
 }
 
-/**
- * Triggered automatically when a human directly edits cells in the spreadsheet.
- * Keeps summaries accurate and fills missing stock/IDs safely without disturbing edits.
- */
+function reconcileStockFromMenu() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  reconcileProductStockFromHistory_(ss);
+  recalculateDerivedViews_(ss);
+}
+
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
@@ -163,7 +319,6 @@ function onEdit(e) {
 
     if (sheetName === SHEET_PRODUCTS) {
       const colMap = resolveColumnMap_(sheet, PRODUCT_COL_ALIASES);
-      // If user added a new product row and filled 初期在庫 while 残り在庫 is empty, initialize 残り在庫
       if (colMap.initialStock && colMap.stock && e.range.getColumn() === colMap.initialStock) {
         const stockCell = sheet.getRange(row, colMap.stock);
         if (!stockCell.getFormula()) {
@@ -173,19 +328,20 @@ function onEdit(e) {
           if (curStockVal === '' || curStockVal === null) {
             stockCell.setValue(newInit);
           } else if (e.oldValue !== undefined && e.oldValue !== '' && !isNaN(oldInit)) {
-            // Adjust remaining stock by the exact replenishment/correction delta
             const delta = newInit - oldInit;
             stockCell.setValue(Math.max(0, parseNumber_(curStockVal) + delta));
           }
         }
       }
-      // Auto-assign a stable 商品ID if user typed a product name and 商品ID is empty
       if (colMap.id && colMap.name) {
         const nameVal = String(sheet.getRange(row, colMap.name).getValue() || '').trim();
         const idCell = sheet.getRange(row, colMap.id);
         if (nameVal && !String(idCell.getValue() || '').trim() && !isSummaryOrCoinRow_(nameVal)) {
           idCell.setValue('sheet-' + Date.now() + '-' + row);
         }
+      }
+      if (colMap.updatedAt) {
+        safeSetCellValue_(sheet, row, colMap.updatedAt, Date.now());
       }
       recalculateDerivedViews_(ss);
     } else if (sheetName === SHEET_SALES) {
@@ -203,11 +359,12 @@ function onEdit(e) {
 
 function doGet(e) {
   try {
-    const action = (e && e.parameter && e.parameter.action) || 'ping';
+    const params = (e && e.parameter) || {};
+    const action = params.action || 'ping';
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const props = PropertiesService.getScriptProperties();
 
     if (action === 'ping') {
-      const props = PropertiesService.getScriptProperties();
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
@@ -217,6 +374,7 @@ function doGet(e) {
         }),
         supportsDirectEdit: true,
         requiresWriteKey: true,
+        requiresReadAuth: Boolean(props.getProperty('POS_SESSION_PASS_HASH')),
         sessionCode: props.getProperty('POS_SESSION_CODE') || '',
         hasSessionPassword: Boolean(props.getProperty('POS_SESSION_PASS_HASH')),
         bazaarName: props.getProperty('POS_BAZAAR_NAME') || '',
@@ -225,6 +383,10 @@ function doGet(e) {
     }
 
     if (action === 'pullProducts') {
+      const auth = authorizeRead_(props, params, 'products');
+      if (!auth.ok) {
+        return jsonOutput({ ok: false, authRequired: true, error: auth.error });
+      }
       const products = readProductsFromSheet_(ss);
       return jsonOutput({
         ok: true,
@@ -235,13 +397,25 @@ function doGet(e) {
     }
 
     if (action === 'getDashboard') {
+      const auth = authorizeRead_(props, params, 'dashboard');
+      if (!auth.ok) {
+        return jsonOutput({ ok: false, authRequired: true, error: auth.error });
+      }
       const products = readProductsFromSheet_(ss);
-      const sales = readSalesFromSheet_(ss);
+      let sales = readSalesFromSheet_(ss);
+      const since = Number(params.since || 0);
+      const isDelta = since > 0;
+      if (isDelta) {
+        sales = sales.filter(function (s) {
+          return Number(s.timestamp || 0) >= since;
+        });
+      }
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
         products: products,
         sales: sales,
+        isDelta: isDelta,
         timestamp: Date.now(),
       });
     }
@@ -259,12 +433,13 @@ function doPost(e) {
     const body = JSON.parse(raw);
     const props = PropertiesService.getScriptProperties();
 
-    // Read-only session verification (no writeKey required; checks 4-digit code + password hash)
+    // Read-only session verification & token issuance (no writeKey required)
     if (body.action === 'verifySession') {
       const storedCode = props.getProperty('POS_SESSION_CODE') || '';
       const storedHash = props.getProperty('POS_SESSION_PASS_HASH') || '';
       const reqCode = String(body.code4 || '').trim();
       const reqHash = String(body.passHash || '').trim();
+      const reqRole = String(body.role || 'dashboard').trim();
       if (!storedCode || !storedHash) {
         return jsonOutput({
           ok: false,
@@ -277,21 +452,70 @@ function doPost(e) {
           error: '4桁コードまたはパスワードが一致しません。',
         });
       }
+      const tokenInfo = issueAuthToken_(props, reqRole);
       const ssRead = SpreadsheetApp.getActiveSpreadsheet();
       return jsonOutput({
         ok: true,
         spreadsheetName: ssRead.getName(),
         sessionCode: storedCode,
         bazaarName: props.getProperty('POS_BAZAAR_NAME') || '',
+        authToken: tokenInfo.authToken,
+        expiresAt: tokenInfo.expiresAt,
+        role: tokenInfo.role,
         products: readProductsFromSheet_(ssRead),
       });
     }
 
+    // Authenticated read via POST (keeps tokens/hashes out of query logs)
+    if (body.action === 'pullProducts') {
+      const auth = authorizeRead_(props, body, 'products');
+      if (!auth.ok) return jsonOutput({ ok: false, authRequired: true, error: auth.error });
+      const ssRead = SpreadsheetApp.getActiveSpreadsheet();
+      return jsonOutput({
+        ok: true,
+        spreadsheetName: ssRead.getName(),
+        products: readProductsFromSheet_(ssRead),
+        timestamp: Date.now(),
+      });
+    }
+
+    if (body.action === 'getDashboard') {
+      const auth = authorizeRead_(props, body, 'dashboard');
+      if (!auth.ok) return jsonOutput({ ok: false, authRequired: true, error: auth.error });
+      const ssRead = SpreadsheetApp.getActiveSpreadsheet();
+      const products = readProductsFromSheet_(ssRead);
+      let sales = readSalesFromSheet_(ssRead);
+      const since = Number(body.since || 0);
+      const isDelta = since > 0;
+      if (isDelta) {
+        sales = sales.filter(function (s) {
+          return Number(s.timestamp || 0) >= since;
+        });
+      }
+      return jsonOutput({
+        ok: true,
+        spreadsheetName: ssRead.getName(),
+        products: products,
+        sales: sales,
+        isDelta: isDelta,
+        timestamp: Date.now(),
+      });
+    }
+
+    // All write actions below require POS_WRITE_KEY
     const expectedKey = props.getProperty('POS_WRITE_KEY');
     if (!expectedKey || body.writeKey !== expectedKey) {
       return jsonOutput({ ok: false, error: '書き込みキーが未設定、または一致しません。' });
     }
-    if (body.action === 'checkWriteKey') return jsonOutput({ ok: true });
+    if (body.action === 'checkWriteKey') {
+      const tokenInfo = issueAuthToken_(props, 'admin');
+      return jsonOutput({
+        ok: true,
+        authToken: tokenInfo.authToken,
+        expiresAt: tokenInfo.expiresAt,
+      });
+    }
+
     lock.waitLock(15000);
     const action = body.action || '';
     const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -306,31 +530,33 @@ function doPost(e) {
       props.setProperty('POS_SESSION_CODE', code4);
       props.setProperty('POS_SESSION_PASS_HASH', passHash);
       if (bazaarName) props.setProperty('POS_BAZAAR_NAME', bazaarName);
+      const tokenInfo = issueAuthToken_(props, 'admin');
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
         sessionCode: code4,
+        authToken: tokenInfo.authToken,
+        expiresAt: tokenInfo.expiresAt,
       });
     }
 
     if (action === 'syncAll') {
-      // Non-destructive merge: keeps every human-edited row/column intact!
       const incomingProducts = Array.isArray(body.products) ? body.products : [];
       const incomingSales = Array.isArray(body.sales) ? body.sales : [];
 
       const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
-      // Newly appended rows already contain this terminal's post-sale stock.
       const existingLastRow = pSheet.getLastRow();
       incomingProducts.forEach(function (p) {
         upsertSingleProductRow_(ss, p, { onlyIfMissing: true });
       });
 
-      // Append any unsynced sales without overwriting manually edited sales rows
+      const oversoldWarnings = [];
       const orderedSales = incomingSales.slice().sort(function (a, b) {
         return Number(a.timestamp || 0) - Number(b.timestamp || 0);
       });
       orderedSales.forEach(function (sale) {
-        mergeSale_(ss, sale, existingLastRow);
+        const warns = mergeSale_(ss, sale, existingLastRow);
+        warns.forEach(function (w) { oversoldWarnings.push(w); });
       });
 
       recalculateProductSalesColsFromHistory_(ss);
@@ -342,6 +568,7 @@ function doPost(e) {
         ok: true,
         spreadsheetName: ss.getName(),
         products: latestProducts,
+        oversoldWarnings: oversoldWarnings,
         syncedProducts: latestProducts.length,
         syncedSales: incomingSales.length,
       });
@@ -354,26 +581,48 @@ function doPost(e) {
       }
       const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
       const existingLastRow = pSheet.getLastRow();
-      const snapshots = body.products || [];
+      // Supports lean payload: only involved products are needed for missing-row creation
+      const snapshots = Array.isArray(body.products) ? body.products : [];
       sale.items.forEach(function (item) {
         const product = snapshots.find(function (p) { return p.id === item.productId; });
         if (product) upsertSingleProductRow_(ss, product, { onlyIfMissing: true });
       });
-      mergeSale_(ss, sale, existingLastRow);
+      const oversoldWarnings = mergeSale_(ss, sale, existingLastRow);
       recalculateProductSalesColsFromHistory_(ss);
       recalculateDerivedViews_(ss);
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
         products: readProductsFromSheet_(ss),
+        oversoldWarnings: oversoldWarnings,
       });
     }
 
     if (action === 'upsertProduct') {
       const product = body.product;
-      if (product) {
-        upsertSingleProductRow_(ss, product, { onlyIfMissing: false });
+      if (!product) {
+        return jsonOutput({ ok: false, error: '商品データが指定されていません。' });
       }
+      // Conflict detection when baseUpdatedAt is provided and force is not set
+      const baseUpdatedAt = Number(body.baseUpdatedAt || 0);
+      if (baseUpdatedAt > 0 && !body.force) {
+        const existingProducts = readProductsFromSheet_(ss);
+        const match = existingProducts.find(function (p) {
+          return (
+            p.id === product.id ||
+            (product.jan && p.jan === normalizeJan_(product.jan))
+          );
+        });
+        if (match && Number(match.updatedAt || 0) > baseUpdatedAt + 1000) {
+          return jsonOutput({
+            ok: false,
+            conflict: true,
+            remoteProduct: match,
+            error: '他の端末またはスプレッドシート側で同じ商品がより新しく更新されています。',
+          });
+        }
+      }
+      upsertSingleProductRow_(ss, product, { onlyIfMissing: false });
       recalculateProductSalesColsFromHistory_(ss);
       recalculateDerivedViews_(ss);
       return jsonOutput({
@@ -397,12 +646,21 @@ function doPost(e) {
     }
 
     if (action === 'syncProducts') {
-      // Safe non-destructive upsert for bulk CSV import from POS
       const incoming = Array.isArray(body.products) ? body.products : [];
       incoming.forEach(function (p) {
         upsertSingleProductRow_(ss, p, { onlyIfMissing: false });
       });
       recalculateProductSalesColsFromHistory_(ss);
+      recalculateDerivedViews_(ss);
+      return jsonOutput({
+        ok: true,
+        spreadsheetName: ss.getName(),
+        products: readProductsFromSheet_(ss),
+      });
+    }
+
+    if (action === 'reconcileStock') {
+      reconcileProductStockFromHistory_(ss);
       recalculateDerivedViews_(ss);
       return jsonOutput({
         ok: true,
@@ -492,10 +750,6 @@ function formatDateTime_(ts) {
   return Utilities.formatDate(d, Session.getScriptTimeZone() || 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
 }
 
-/**
- * Resolves 1-based column indices by reading Row 1 headers against aliases.
- * Allows users to reorder columns, rename slightly, or add custom memo columns freely.
- */
 function resolveColumnMap_(sheet, aliasDict) {
   const lastCol = Math.max(1, sheet.getLastColumn());
   const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
@@ -507,14 +761,12 @@ function resolveColumnMap_(sheet, aliasDict) {
     const candidates = aliasDict[field].map(function (a) {
       return a.toLowerCase();
     });
-    // Exact match first
     for (let c = 0; c < headers.length; c++) {
       if (candidates.indexOf(headers[c]) !== -1) {
         map[field] = c + 1;
         return;
       }
     }
-    // Partial contains match fallback
     for (let c = 0; c < headers.length; c++) {
       if (!headers[c]) continue;
       for (let i = 0; i < candidates.length; i++) {
@@ -528,14 +780,10 @@ function resolveColumnMap_(sheet, aliasDict) {
   return map;
 }
 
-/**
- * Writes a value to a cell ONLY if the cell does NOT contain a spreadsheet formula.
- * Protects user-authored formulas (e.g. =H2-I2 or =SUM(...)).
- */
 function safeSetCellValue_(sheet, row, col, value, numberFormat) {
   if (!col || col < 1) return;
   const cell = sheet.getRange(row, col);
-  if (cell.getFormula()) return; // Respect user's formula!
+  if (cell.getFormula()) return;
   if (numberFormat) {
     cell.setNumberFormat(numberFormat);
   }
@@ -557,25 +805,21 @@ function findProductRow_(sheet, colMap, criteria) {
   const targetCode = String(criteria.productCode || '').trim();
   const targetName = String(criteria.name || '').trim();
 
-  // Pass 1: Match by 商品ID
   if (targetId && colMap.id) {
     for (let i = 0; i < rows.length; i++) {
       if (String(rows[i][colMap.id - 1] || '').trim() === targetId) return i + 2;
     }
   }
-  // Pass 2: Match by JANコード
   if (targetJan && colMap.jan) {
     for (let i = 0; i < rows.length; i++) {
       if (normalizeJan_(rows[i][colMap.jan - 1]) === targetJan) return i + 2;
     }
   }
-  // Pass 3: Match by 商品番号
   if (targetCode && colMap.productCode) {
     for (let i = 0; i < rows.length; i++) {
       if (String(rows[i][colMap.productCode - 1] || '').trim() === targetCode) return i + 2;
     }
   }
-  // Pass 4: Match by 商品名
   if (targetName && colMap.name) {
     for (let i = 0; i < rows.length; i++) {
       if (String(rows[i][colMap.name - 1] || '').trim() === targetName) return i + 2;
@@ -596,7 +840,6 @@ function upsertSingleProductRow_(ss, product, options) {
 
   if (existingRow !== -1) {
     if (options && options.onlyIfMissing) {
-      // Preserve human edits on existing row; only fill empty 商品ID if missing
       if (colMap.id && product.id) {
         const idCell = sheet.getRange(existingRow, colMap.id);
         if (!String(idCell.getValue() || '').trim() && !idCell.getFormula()) {
@@ -606,7 +849,6 @@ function upsertSingleProductRow_(ss, product, options) {
       return existingRow;
     }
 
-    // Update only known mapped columns; extra custom memo columns & formatting stay untouched!
     safeSetCellValue_(sheet, existingRow, colMap.company, product.company || '');
     safeSetCellValue_(sheet, existingRow, colMap.group, product.group || '');
     safeSetCellValue_(sheet, existingRow, colMap.name, product.name || '');
@@ -614,6 +856,9 @@ function upsertSingleProductRow_(ss, product, options) {
     safeSetCellValue_(sheet, existingRow, colMap.productCode, product.productCode ? String(product.productCode) : '', '@');
     safeSetCellValue_(sheet, existingRow, colMap.jan, product.jan ? String(product.jan) : '', '@');
     safeSetCellValue_(sheet, existingRow, colMap.price, Number(product.price || 0), '¥#,##0');
+    if (colMap.costPrice && product.costPrice !== undefined) {
+      safeSetCellValue_(sheet, existingRow, colMap.costPrice, Number(product.costPrice || 0), '¥#,##0');
+    }
     safeSetCellValue_(sheet, existingRow, colMap.initialStock, Number(product.initialStock || 0));
     safeSetCellValue_(sheet, existingRow, colMap.stock, Number(product.stock || 0));
     safeSetCellValue_(sheet, existingRow, colMap.countryName, product.countryName || '');
@@ -625,11 +870,11 @@ function upsertSingleProductRow_(ss, product, options) {
       colMap.badges,
       Array.isArray(product.badges) ? product.badges.join('|') : ''
     );
+    safeSetCellValue_(sheet, existingRow, colMap.updatedAt, Number(product.updatedAt || Date.now()));
     safeSetCellValue_(sheet, existingRow, colMap.id, product.id || '');
     return existingRow;
   }
 
-  // Append new row cleanly according to the sheet's actual header layout
   const lastCol = Math.max(sheet.getLastColumn(), PRODUCT_DEFAULT_HEADERS.length);
   const newRow = new Array(lastCol).fill('');
   const setAt = function (col, val) {
@@ -642,6 +887,7 @@ function upsertSingleProductRow_(ss, product, options) {
   setAt(colMap.productCode, product.productCode ? String(product.productCode) : '');
   setAt(colMap.jan, product.jan ? String(product.jan) : '');
   setAt(colMap.price, Number(product.price || 0));
+  setAt(colMap.costPrice, Number(product.costPrice || 0));
   setAt(colMap.initialStock, Number(product.initialStock || 0));
   setAt(colMap.soldQty, 0);
   setAt(colMap.stock, Number(product.stock || 0));
@@ -650,6 +896,7 @@ function upsertSingleProductRow_(ss, product, options) {
   setAt(colMap.region, product.region || '');
   setAt(colMap.story, product.story || '');
   setAt(colMap.badges, Array.isArray(product.badges) ? product.badges.join('|') : '');
+  setAt(colMap.updatedAt, Number(product.updatedAt || Date.now()));
   setAt(colMap.id, product.id || '');
 
   const nextRow = sheet.getLastRow() + 1;
@@ -657,6 +904,7 @@ function upsertSingleProductRow_(ss, product, options) {
   if (colMap.jan) sheet.getRange(nextRow, colMap.jan).setNumberFormat('@');
   sheet.getRange(nextRow, 1, 1, lastCol).setValues([newRow]);
   if (colMap.price) sheet.getRange(nextRow, colMap.price).setNumberFormat('¥#,##0');
+  if (colMap.costPrice) sheet.getRange(nextRow, colMap.costPrice).setNumberFormat('¥#,##0');
   if (colMap.revenue) sheet.getRange(nextRow, colMap.revenue).setNumberFormat('¥#,##0');
   return nextRow;
 }
@@ -677,24 +925,26 @@ function deleteSingleProductRow_(ss, productId, jan, productCode) {
 
 /**
  * Adjusts remaining stock ONLY for items sold/cancelled in a transaction,
- * without overwriting other columns or formulas on 商品マスタ・在庫.
+ * returning oversold warnings when concurrent multi-register sales exceed stock.
  */
 function mergeSale_(ss, sale, existingLastRow) {
   const inserted = appendSaleIfMissing_(ss, sale);
   if (inserted && sale.status === 'completed') {
-    applyStockDeltaForSale_(ss, sale, -1, existingLastRow);
+    return applyStockDeltaForSale_(ss, sale, -1, existingLastRow);
   } else if (!inserted && sale.status === 'cancelled' && markSaleCancelled_(ss, sale.id)) {
-    applyStockDeltaForSale_(ss, sale, 1, existingLastRow);
+    return applyStockDeltaForSale_(ss, sale, 1, existingLastRow);
   }
+  return [];
 }
 
 function applyStockDeltaForSale_(ss, sale, direction, existingLastRow) {
-  if (!sale || !Array.isArray(sale.items)) return;
+  const warnings = [];
+  if (!sale || !Array.isArray(sale.items)) return warnings;
   const sheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
   const colMap = resolveColumnMap_(sheet, PRODUCT_COL_ALIASES);
 
   sale.items.forEach(function (item) {
-    let row = findProductRow_(sheet, colMap, {
+    const row = findProductRow_(sheet, colMap, {
       id: item.productId,
       jan: item.jan,
       productCode: item.productCode,
@@ -707,11 +957,49 @@ function applyStockDeltaForSale_(ss, sale, direction, existingLastRow) {
       const cell = sheet.getRange(row, colMap.stock);
       if (!cell.getFormula()) {
         const cur = parseNumber_(cell.getValue());
-        const next = Math.max(0, cur + direction * Number(item.quantity || 0));
-        cell.setValue(next);
+        const qty = Number(item.quantity || 0);
+        const rawNext = cur + direction * qty;
+        if (direction < 0 && rawNext < 0) {
+          warnings.push({
+            productId: item.productId,
+            name: item.name,
+            stockBefore: cur,
+            requested: qty,
+            stockAfter: rawNext,
+            timestamp: Date.now(),
+          });
+        }
+        cell.setValue(Math.max(0, rawNext));
+        if (colMap.updatedAt) {
+          safeSetCellValue_(sheet, row, colMap.updatedAt, Date.now());
+        }
       }
     }
   });
+  return warnings;
+}
+
+/**
+ * Heals remaining stock from (初期在庫 - 売上履歴の完了販売数) in case of partial write failure.
+ */
+function reconcileProductStockFromHistory_(ss) {
+  recalculateProductSalesColsFromHistory_(ss);
+  const pSheet = ss.getSheetByName(SHEET_PRODUCTS);
+  if (!pSheet || pSheet.getLastRow() < 2) return;
+  const colMap = resolveColumnMap_(pSheet, PRODUCT_COL_ALIASES);
+  if (!colMap.initialStock || !colMap.soldQty || !colMap.stock) return;
+
+  const lastRow = pSheet.getLastRow();
+  const lastCol = Math.max(1, pSheet.getLastColumn());
+  const rows = pSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+
+  for (let i = 0; i < rows.length; i++) {
+    const name = colMap.name ? String(rows[i][colMap.name - 1] || '').trim() : '';
+    if (!name || isSummaryOrCoinRow_(name)) continue;
+    const init = Math.max(0, Math.round(parseNumber_(rows[i][colMap.initialStock - 1])));
+    const sold = Math.max(0, Math.round(parseNumber_(rows[i][colMap.soldQty - 1])));
+    safeSetCellValue_(pSheet, i + 2, colMap.stock, Math.max(0, init - sold));
+  }
 }
 
 // ============================================================
@@ -723,7 +1011,6 @@ function appendSaleIfMissing_(ss, sale) {
   const colMap = resolveColumnMap_(sheet, SALES_COL_ALIASES);
   const lastRow = sheet.getLastRow();
 
-  // Duplicate check via 取引ID or 取引番号
   if (lastRow >= 2) {
     if (colMap.saleId && sale.id) {
       const ids = sheet.getRange(2, colMap.saleId, lastRow - 1, 1).getValues();
@@ -752,6 +1039,8 @@ function appendSaleIfMissing_(ss, sale) {
       if (col && col >= 1 && col <= lastCol) row[col - 1] = val;
     };
     setAt(colMap.receiptNo, sale.receiptNo || '');
+    setAt(colMap.registerId, sale.registerId || 'R1');
+    setAt(colMap.operatorName, sale.operatorName || '');
     setAt(colMap.businessDate, bDate);
     setAt(colMap.dateTime, dt);
     setAt(colMap.status, statusLabel);
@@ -809,11 +1098,6 @@ function markSaleCancelled_(ss, saleId) {
 // Sheet-as-Source-of-Truth Recalculation & Readers
 // ============================================================
 
-/**
- * Recalculates 販売数 and 売上金額 on 商品マスタ・在庫 purely from the
- * actual rows in 売上履歴 (including any edits a human made in 売上履歴).
- * Never overwrites cells containing formulas or other columns.
- */
 function recalculateProductSalesColsFromHistory_(ss) {
   const pSheet = ss.getSheetByName(SHEET_PRODUCTS);
   if (!pSheet || pSheet.getLastRow() < 2) return;
@@ -878,10 +1162,6 @@ function recalculateProductSalesColsFromHistory_(ss) {
   }
 }
 
-/**
- * Rebuilds the two read-only summary tabs (グループ別集計 & 日別売上サマリー)
- * directly from the current spreadsheet contents so manual edits stay 100% in sync.
- */
 function recalculateDerivedViews_(ss) {
   const products = readProductsFromSheet_(ss);
   const sales = readSalesFromSheet_(ss);
@@ -1055,6 +1335,8 @@ function appendCashCount_(ss, rec) {
   const row = [
     formatDateTime_(rec.timestamp),
     rec.businessDate || '',
+    rec.registerId || 'R1',
+    rec.operatorName || '',
     Number(c.coin1 || 0),
     Number(c.coin5 || 0),
     Number(c.coin10 || 0),
@@ -1073,7 +1355,7 @@ function appendCashCount_(ss, rec) {
   ];
   const nextRow = sheet.getLastRow() + 1;
   sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
-  sheet.getRange(nextRow, 12, 1, 5).setNumberFormat('¥#,##0');
+  sheet.getRange(nextRow, 14, 1, 5).setNumberFormat('¥#,##0');
 }
 
 function readProductsFromSheet_(ss) {
@@ -1101,6 +1383,12 @@ function readProductsFromSheet_(ss) {
     const price = Math.max(0, Math.round(parseNumber_(getVal(colMap.price))));
     if (price <= 0) return;
 
+    const costPriceRaw = colMap.costPrice ? getVal(colMap.costPrice) : '';
+    const costPrice =
+      costPriceRaw !== '' && costPriceRaw !== null && costPriceRaw !== undefined
+        ? Math.max(0, Math.round(parseNumber_(costPriceRaw)))
+        : undefined;
+
     const group = String(getVal(colMap.group) || '').trim() || 'その他';
     const variant = String(getVal(colMap.variant) || '').trim();
     const productCode = String(getVal(colMap.productCode) || '').trim();
@@ -1116,6 +1404,11 @@ function readProductsFromSheet_(ss) {
     const story = String(getVal(colMap.story) || '').trim();
     const badgesRaw = String(getVal(colMap.badges) || '').trim();
     const existingId = String(getVal(colMap.id) || '').trim();
+    const updatedRaw = colMap.updatedAt ? getVal(colMap.updatedAt) : '';
+    const updatedAt =
+      updatedRaw instanceof Date
+        ? updatedRaw.getTime()
+        : Number(updatedRaw) || Date.now();
 
     const stableId = existingId || 'sheet-' + (jan || productCode || 'row-' + (idx + 2));
 
@@ -1128,12 +1421,14 @@ function readProductsFromSheet_(ss) {
       productCode: productCode || undefined,
       jan: jan,
       price: price,
+      costPrice: costPrice,
       initialStock: initialStock || stock,
       stock: stock,
       countryName: countryName,
       region: region,
       story: story,
       badges: badgesRaw ? badgesRaw.split(/[|;、,]/).map(function (b) { return b.trim(); }).filter(Boolean) : ['fairtrade'],
+      updatedAt: updatedAt,
     });
   });
 
@@ -1156,6 +1451,8 @@ function readSalesFromSheet_(ss) {
     };
 
     const receiptNo = String(getVal(colMap.receiptNo) || '').trim();
+    const registerId = String(getVal(colMap.registerId) || '').trim() || 'R1';
+    const operatorName = String(getVal(colMap.operatorName) || '').trim() || '';
     const businessDateRaw = getVal(colMap.businessDate);
     const businessDate =
       businessDateRaw instanceof Date
@@ -1189,6 +1486,8 @@ function readSalesFromSheet_(ss) {
       byId[saleId] = {
         id: saleId,
         receiptNo: receiptNo,
+        registerId: registerId,
+        operatorName: operatorName,
         timestamp: ts,
         businessDate: businessDate || formatDateTime_(ts).slice(0, 10).replace(/\//g, '-'),
         items: [],

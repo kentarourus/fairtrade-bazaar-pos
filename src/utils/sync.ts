@@ -2,75 +2,86 @@ import Peer, { type DataConnection } from 'peerjs';
 import type {
   ConnectedDevice,
   CustomerDisplayState,
+  PendingRegisterRequest,
   ScanFeedback,
   SyncMessage,
 } from '../types';
-import { generatePin4, type EncryptedBlob } from './sessionCrypto';
+import {
+  decryptSessionPayload,
+  deriveRelayTopicNamespace,
+  encryptSessionPayload,
+  generatePin4,
+  normalizePin4,
+  type EncryptedBlob,
+} from './sessionCrypto';
 
-const PEER_PREFIX = 'ftbpos-';
+const PEER_PREFIX = 'ftbpos-v3-';
 const RELAY_BASE = 'https://ntfy.sh';
-const RELAY_PREFIX = 'ftbpos26';
-const RELAY_MAX_UTF8_BYTES = 3500;
+const RELAY_PREFIX = 'ftbpos-v3';
 
-export type TransportKind = 'relay' | 'peer' | 'local';
-export type ClientRole = ConnectedDevice['role'];
+export type TransportKind = 'local' | 'peer' | 'relay';
+export type ClientRole = 'scanner' | 'customer' | 'register' | 'dashboard';
 
-/**
- * Generates a 4-digit numeric room/session code (0000-9999).
- */
-export function generateRoomCode(_length = 4): string {
-  return generatePin4();
+export function generateRoomCode(length = 4): string {
+  if (length === 4) return generatePin4();
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += String(Math.floor(Math.random() * 10));
+  }
+  return code;
 }
 
-export function normalizeRoomCode(input: string): string {
-  const half = input.replace(/[０-９]/g, (ch) =>
-    String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
-  );
-  return half
+export function normalizeRoomCode(raw: string): string {
+  const digits = normalizePin4(raw);
+  if (digits.length > 0) return digits;
+  return raw
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 10);
+    .slice(0, 8);
 }
 
 export function buildPairingUrl(
-  role: 'scanner' | 'customer' | 'dashboard' | 'register',
-  roomCode: string
+  mode: ClientRole,
+  roomCode: string,
+  channelId?: string
 ): string {
   const url = new URL(window.location.href);
   url.search = '';
   url.hash = '';
-  url.searchParams.set('mode', role);
+  url.searchParams.set('mode', mode);
   url.searchParams.set('room', normalizeRoomCode(roomCode));
+  if (channelId) {
+    url.searchParams.set('ch', channelId);
+  }
   return url.toString();
 }
 
 export function parsePairingInput(
   raw: string
-): { room: string; mode?: 'scanner' | 'customer' | 'dashboard' | 'register' } | null {
+): { room: string; mode?: ClientRole; channelId?: string } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
     const url = new URL(trimmed);
-    const room = url.searchParams.get('room');
-    const mode = url.searchParams.get('mode');
-    if (room) {
+    const room = normalizeRoomCode(url.searchParams.get('room') ?? '');
+    const mode = url.searchParams.get('mode') as ClientRole | null;
+    const channelId = url.searchParams.get('ch') || undefined;
+    if (room.length >= 4) {
       return {
-        room: normalizeRoomCode(room),
+        room,
         mode:
-          mode === 'scanner' ||
-          mode === 'customer' ||
-          mode === 'dashboard' ||
-          mode === 'register'
+          mode === 'scanner' || mode === 'customer' || mode === 'dashboard' || mode === 'register'
             ? mode
             : undefined,
+        channelId,
       };
     }
   } catch {
-    // Plain room code
+    // plain code input
   }
-  const clean = normalizeRoomCode(trimmed);
-  if (clean.length >= 4) {
-    return { room: clean };
+  const code = normalizeRoomCode(trimmed);
+  if (code.length >= 4) {
+    return { room: code };
   }
   return null;
 }
@@ -80,7 +91,8 @@ interface WireEnvelope {
   senderId: string;
   target: 'host' | 'clients';
   targetClientId?: string;
-  payload: SyncMessage;
+  payload?: SyncMessage;
+  encrypted?: EncryptedBlob;
 }
 
 interface NtfyEventPayload {
@@ -89,87 +101,120 @@ interface NtfyEventPayload {
   message?: string;
   attachment?: {
     url?: string;
-    size?: number;
   };
-}
-
-const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
-
-function utf8ByteLength(str: string): number {
-  if (utf8Encoder) return utf8Encoder.encode(str).length;
-  return unescape(encodeURIComponent(str)).length;
 }
 
 function makeMsgId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function compactStateForRelay(
-  state: CustomerDisplayState,
-  includeShowcase: boolean
-): CustomerDisplayState {
-  const stripImg = <T extends { imageDataUrl?: string }>(obj: T): T => ({
-    ...obj,
-    imageDataUrl: undefined,
-  });
+const utf8Encoder = new TextEncoder();
+function utf8ByteLength(str: string): number {
+  return utf8Encoder.encode(str).length;
+}
 
+/**
+ * Strips heavy base64 product images for relay transport while keeping ALL cart line items intact
+ * (CustomerView hydrates photos locally from its synced product catalog — zero truncation!).
+ */
+function stripImagesForRelay(state: CustomerDisplayState): CustomerDisplayState {
   return {
     ...state,
-    cart: state.cart.slice(0, 15).map((c) => ({
-      ...stripImg(c),
-      story: '',
-      badges: c.badges.slice(0, 4),
+    cart: state.cart.map((c) => ({
+      ...c,
+      imageDataUrl: undefined,
+      story: c.story.slice(0, 120),
     })),
     spotlightProduct: state.spotlightProduct
       ? {
-          ...stripImg(state.spotlightProduct),
-          story: state.spotlightProduct.story.slice(0, 120),
+          ...state.spotlightProduct,
+          imageDataUrl: undefined,
+          story: state.spotlightProduct.story.slice(0, 220),
         }
       : null,
-    lastCompletedSale: state.lastCompletedSale
-      ? {
-          ...state.lastCompletedSale,
-          items: state.lastCompletedSale.items.slice(0, 12),
-        }
-      : null,
-    showcaseProducts: includeShowcase
-      ? state.showcaseProducts.slice(0, 3).map((p) => ({
-          ...stripImg(p),
-          story: p.story.slice(0, 70),
-        }))
-      : [],
+    showcaseProducts: state.showcaseProducts.slice(0, 6).map((p) => ({
+      ...p,
+      imageDataUrl: undefined,
+      story: p.story.slice(0, 160),
+    })),
   };
 }
 
-async function publishToRelay(topic: string, envelope: WireEnvelope): Promise<boolean> {
-  try {
-    let body = JSON.stringify(envelope);
+const RELAY_MAX_UTF8_BYTES = 3400;
 
-    if (
-      utf8ByteLength(body) > RELAY_MAX_UTF8_BYTES &&
-      envelope.payload.type === 'CUSTOMER_STATE'
-    ) {
-      const medium: WireEnvelope = {
-        ...envelope,
-        payload: {
-          type: 'CUSTOMER_STATE',
-          state: compactStateForRelay(envelope.payload.state, true),
-        },
+async function encodeEnvelopeForRelay(
+  env: WireEnvelope,
+  code4: string,
+  relaySecret?: string
+): Promise<string> {
+  let prepared: WireEnvelope = env;
+  if (env.payload?.type === 'CUSTOMER_STATE') {
+    prepared = {
+      ...env,
+      payload: {
+        type: 'CUSTOMER_STATE',
+        state: stripImagesForRelay(env.payload.state),
+      },
+    };
+  }
+
+  // Encrypt non-HELLO / non-AUTH_FAILED payloads over public relay when secret is available
+  if (
+    relaySecret &&
+    prepared.payload &&
+    prepared.payload.type !== 'HELLO' &&
+    prepared.payload.type !== 'AUTH_FAILED' &&
+    prepared.payload.type !== 'APPROVAL_PENDING'
+  ) {
+    const blob = await encryptSessionPayload(code4, relaySecret, prepared.payload);
+    if (blob) {
+      prepared = {
+        msgId: prepared.msgId,
+        senderId: prepared.senderId,
+        target: prepared.target,
+        targetClientId: prepared.targetClientId,
+        encrypted: blob,
       };
-      body = JSON.stringify(medium);
+    }
+  }
 
-      if (utf8ByteLength(body) > RELAY_MAX_UTF8_BYTES) {
-        const lean: WireEnvelope = {
-          ...envelope,
-          payload: {
-            type: 'CUSTOMER_STATE',
-            state: compactStateForRelay(envelope.payload.state, false),
-          },
-        };
-        body = JSON.stringify(lean);
+  let body = JSON.stringify(prepared);
+  if (utf8ByteLength(body) > RELAY_MAX_UTF8_BYTES && env.payload?.type === 'CUSTOMER_STATE') {
+    // Keep ALL cart items (never truncate items!) — only drop showcaseProducts first
+    const compactState: CustomerDisplayState = {
+      ...stripImagesForRelay(env.payload.state),
+      showcaseProducts: [],
+    };
+    const fallback: WireEnvelope = {
+      ...env,
+      payload: { type: 'CUSTOMER_STATE', state: compactState },
+    };
+    if (relaySecret) {
+      const blob = await encryptSessionPayload(code4, relaySecret, fallback.payload);
+      if (blob) {
+        body = JSON.stringify({
+          msgId: fallback.msgId,
+          senderId: fallback.senderId,
+          target: fallback.target,
+          targetClientId: fallback.targetClientId,
+          encrypted: blob,
+        } satisfies WireEnvelope);
+        return body;
       }
     }
+    body = JSON.stringify(fallback);
+  }
+  return body;
+}
 
+async function publishToRelay(
+  topic: string,
+  env: WireEnvelope,
+  code4: string,
+  relaySecret?: string
+): Promise<boolean> {
+  try {
+    const body = await encodeEnvelopeForRelay(env, code4, relaySecret);
     const res = await fetch(`${RELAY_BASE}/${topic}`, {
       method: 'POST',
       headers: {
@@ -183,27 +228,37 @@ async function publishToRelay(topic: string, envelope: WireEnvelope): Promise<bo
   }
 }
 
-async function decodeNtfyEnvelope(outer: NtfyEventPayload): Promise<WireEnvelope | null> {
+async function decodeNtfyEnvelope(
+  outer: NtfyEventPayload,
+  code4: string,
+  relaySecret?: string
+): Promise<WireEnvelope | null> {
   if (outer.event !== 'message') return null;
+  let env: WireEnvelope | null = null;
   if (outer.message && outer.message.trim().startsWith('{')) {
     try {
-      return JSON.parse(outer.message) as WireEnvelope;
+      env = JSON.parse(outer.message) as WireEnvelope;
     } catch {
-      // fall through
+      env = null;
     }
   }
-  if (outer.attachment?.url) {
+  if (!env && outer.attachment?.url) {
     try {
       const res = await fetch(outer.attachment.url);
       if (res.ok) {
-        const txt = await res.text();
-        return JSON.parse(txt) as WireEnvelope;
+        env = JSON.parse(await res.text()) as WireEnvelope;
       }
     } catch {
       return null;
     }
   }
-  return null;
+  if (!env) return null;
+  if (!env.payload && env.encrypted && relaySecret) {
+    const decrypted = await decryptSessionPayload<SyncMessage>(code4, relaySecret, env.encrypted);
+    if (!decrypted) return null;
+    env = { ...env, payload: decrypted };
+  }
+  return env.payload ? env : null;
 }
 
 function createDeduper() {
@@ -214,7 +269,7 @@ function createDeduper() {
     if (seen.has(msgId)) return true;
     seen.add(msgId);
     queue.push(msgId);
-    if (queue.length > 300) {
+    if (queue.length > 400) {
       const oldest = queue.shift();
       if (oldest) seen.delete(oldest);
     }
@@ -235,18 +290,35 @@ export type HostStatus = 'offline' | 'starting' | 'ready' | 'error';
 export interface SyncHostCallbacks {
   onStatusChange: (status: HostStatus, error?: string) => void;
   onDevicesChange: (devices: ConnectedDevice[]) => void;
+  onPendingApprovalsChange?: (pending: PendingRegisterRequest[]) => void;
   onRemoteScan: (
     jan: string,
+    requestId: string,
+    deviceName: string,
+    reply: (feedback: ScanFeedback) => void,
+    quantity?: number
+  ) => void;
+  onRemoteUndo?: (
+    productId: string | undefined,
+    jan: string | undefined,
     requestId: string,
     deviceName: string,
     reply: (feedback: ScanFeedback) => void
   ) => void;
   getLatestCustomerState: () => CustomerDisplayState;
   requiredPassHash?: string;
+  relaySecret?: string;
+  channelId?: string;
+  requireRegisterApproval?: boolean;
   getEncryptedSessionForClient?: (
     role: ClientRole,
     requestWriteAccess: boolean
   ) => Promise<EncryptedBlob | undefined>;
+}
+
+interface PendingApprovalInternal {
+  req: PendingRegisterRequest;
+  requestWriteAccess: boolean;
 }
 
 export class PosSyncHost {
@@ -256,6 +328,9 @@ export class PosSyncHost {
   private connections = new Map<string, DataConnection>();
   private devices = new Map<string, ConnectedDevice>();
   private authenticatedClients = new Set<string>();
+  private kickedClients = new Set<string>();
+  private pendingApprovals = new Map<string, PendingApprovalInternal>();
+  private processedScanAcks = new Map<string, ScanFeedback>(); // Idempotency cache for retried scans
   private channel: BroadcastChannel | null = null;
   private relayEventSource: EventSource | null = null;
   private relayReady = false;
@@ -264,12 +339,20 @@ export class PosSyncHost {
   private isDuplicate = createDeduper();
   private destroyed = false;
 
+  private get topicNs(): string {
+    return deriveRelayTopicNamespace(
+      this.roomCode,
+      this.callbacks.requiredPassHash,
+      this.callbacks.channelId
+    );
+  }
+
   private get u2hTopic(): string {
-    return `${RELAY_PREFIX}-u2h-${this.roomCode.toLowerCase()}`;
+    return `${RELAY_PREFIX}-u2h-${this.topicNs}`;
   }
 
   private get h2uTopic(): string {
-    return `${RELAY_PREFIX}-h2u-${this.roomCode.toLowerCase()}`;
+    return `${RELAY_PREFIX}-h2u-${this.topicNs}`;
   }
 
   constructor(roomCode: string, callbacks: SyncHostCallbacks) {
@@ -283,7 +366,7 @@ export class PosSyncHost {
 
     // 1. Local BroadcastChannel (instant same-browser tabs)
     if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`ftbpos-room-${this.roomCode}`);
+      this.channel = new BroadcastChannel(`ftbpos-room-${this.topicNs}`);
       this.channel.onmessage = (ev: MessageEvent<WireEnvelope>) => {
         const env = ev.data;
         if (!env || env.senderId === this.hostInstanceId || env.target !== 'host') return;
@@ -328,7 +411,7 @@ export class PosSyncHost {
             this.updateCombinedStatus();
             return;
           }
-          const env = await decodeNtfyEnvelope(outer);
+          const env = await decodeNtfyEnvelope(outer, this.roomCode, this.callbacks.relaySecret);
           if (!env || env.senderId === this.hostInstanceId || env.target !== 'host') return;
           await this.handleEnvelope(env, 'relay');
         } catch {
@@ -352,7 +435,7 @@ export class PosSyncHost {
 
   private startPeerHost(): void {
     if (this.destroyed) return;
-    const peerId = `${PEER_PREFIX}${this.roomCode}`;
+    const peerId = `${PEER_PREFIX}${this.topicNs}`;
     try {
       const peer = new Peer(peerId, {
         debug: 0,
@@ -396,7 +479,6 @@ export class PosSyncHost {
   private attachPeerConnection(conn: DataConnection): void {
     this.connections.set(conn.peer, conn);
 
-    // Wait for authenticated HELLO before sending WELCOME or state
     conn.on('data', (raw) => {
       if (!raw || typeof raw !== 'object') return;
       const maybeEnv = raw as Partial<WireEnvelope>;
@@ -424,17 +506,119 @@ export class PosSyncHost {
   }
 
   private isAuthorized(senderId: string): boolean {
+    if (this.kickedClients.has(senderId)) return false;
     if (!this.callbacks.requiredPassHash) return true;
     return this.authenticatedClients.has(senderId);
+  }
+
+  private async admitClient(
+    senderId: string,
+    role: ClientRole,
+    deviceName: string,
+    transport: TransportKind,
+    grantWriteAccess: boolean
+  ): Promise<void> {
+    this.kickedClients.delete(senderId);
+    this.authenticatedClients.add(senderId);
+    const now = Date.now();
+    this.devices.set(senderId, {
+      peerId: senderId,
+      role,
+      deviceName,
+      connectedAt: now,
+      lastSeenAt: now,
+      transport,
+    });
+    this.emitDevices();
+
+    const st = this.callbacks.getLatestCustomerState();
+    const encryptedSession = this.callbacks.getEncryptedSessionForClient
+      ? await this.callbacks.getEncryptedSessionForClient(role, grantWriteAccess)
+      : undefined;
+
+    this.replyToClient(senderId, transport, {
+      type: 'WELCOME',
+      bazaarName: st.bazaarName,
+      totalAmount: st.totalAmount,
+      totalCount: st.totalCount,
+      channelId: this.callbacks.channelId,
+      encryptedSession,
+    });
+
+    if (role === 'customer') {
+      this.replyToClient(senderId, transport, {
+        type: 'CUSTOMER_STATE',
+        state: st,
+      });
+    }
+  }
+
+  async approvePendingRegister(clientId: string, grantWriteKey = true): Promise<void> {
+    const entry = this.pendingApprovals.get(clientId);
+    if (!entry) return;
+    this.pendingApprovals.delete(clientId);
+    this.emitPendingApprovals();
+    await this.admitClient(
+      clientId,
+      'register',
+      entry.req.deviceName,
+      entry.req.transport,
+      grantWriteKey && entry.requestWriteAccess
+    );
+  }
+
+  rejectPendingRegister(clientId: string): void {
+    const entry = this.pendingApprovals.get(clientId);
+    if (!entry) return;
+    this.pendingApprovals.delete(clientId);
+    this.emitPendingApprovals();
+    this.replyToClient(clientId, entry.req.transport, {
+      type: 'AUTH_FAILED',
+      reason: '親機の管理者によってレジ端末の参加が拒否されました。',
+    });
+  }
+
+  /**
+   * Forcibly disconnects an authenticated client device from the host.
+   */
+  kickClient(clientId: string, reason = '親機の管理者によって接続が解除されました。'): void {
+    const dev = this.devices.get(clientId);
+    this.authenticatedClients.delete(clientId);
+    this.kickedClients.add(clientId);
+    this.devices.delete(clientId);
+    this.emitDevices();
+
+    this.replyToClient(clientId, dev?.transport ?? 'relay', {
+      type: 'KICKED',
+      reason,
+    });
+
+    const conn = this.connections.get(clientId);
+    if (conn) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+      this.connections.delete(clientId);
+    }
   }
 
   private async handleEnvelope(env: WireEnvelope, transport: TransportKind): Promise<void> {
     if (this.isDuplicate(env.msgId)) return;
     const msg = env.payload;
+    if (!msg) return;
     const senderId = env.senderId;
 
     switch (msg.type) {
       case 'HELLO': {
+        if (this.kickedClients.has(senderId)) {
+          this.replyToClient(senderId, transport, {
+            type: 'KICKED',
+            reason: 'この端末は親機によって切断されています。ページを再読み込みして再参加してください。',
+          });
+          return;
+        }
         const expectedHash = this.callbacks.requiredPassHash;
         if (expectedHash && msg.authHash !== expectedHash) {
           this.replyToClient(senderId, transport, {
@@ -444,42 +628,44 @@ export class PosSyncHost {
           return;
         }
 
-        this.authenticatedClients.add(senderId);
-        this.devices.set(senderId, {
-          peerId: senderId,
-          role: msg.role,
-          deviceName: msg.deviceName,
-          connectedAt: Date.now(),
-          transport: transport === 'local' ? 'local' : 'peer',
-        });
-        this.emitDevices();
-
-        const st = this.callbacks.getLatestCustomerState();
-        const encryptedSession = this.callbacks.getEncryptedSessionForClient
-          ? await this.callbacks.getEncryptedSessionForClient(
-              msg.role,
-              Boolean(msg.requestWriteAccess)
-            )
-          : undefined;
-
-        this.replyToClient(senderId, transport, {
-          type: 'WELCOME',
-          bazaarName: st.bazaarName,
-          totalAmount: st.totalAmount,
-          totalCount: st.totalCount,
-          encryptedSession,
-        });
-
-        if (msg.role === 'customer') {
+        // Require explicit host admin approval for new sub-register terminals
+        if (
+          msg.role === 'register' &&
+          this.callbacks.requireRegisterApproval !== false &&
+          !this.authenticatedClients.has(senderId)
+        ) {
+          if (!this.pendingApprovals.has(senderId)) {
+            this.pendingApprovals.set(senderId, {
+              req: {
+                clientId: senderId,
+                deviceName: msg.deviceName,
+                role: 'register',
+                requestedAt: Date.now(),
+                transport,
+              },
+              requestWriteAccess: Boolean(msg.requestWriteAccess),
+            });
+            this.emitPendingApprovals();
+          }
           this.replyToClient(senderId, transport, {
-            type: 'CUSTOMER_STATE',
-            state: st,
+            type: 'APPROVAL_PENDING',
+            message: '親機レジの管理者による承認を待っています...',
           });
+          return;
         }
+
+        await this.admitClient(
+          senderId,
+          msg.role,
+          msg.deviceName,
+          transport,
+          msg.role === 'register' && Boolean(msg.requestWriteAccess)
+        );
         break;
       }
       case 'REQUEST_STATE': {
         if (!this.isAuthorized(senderId)) return;
+        this.touchDevice(senderId);
         this.replyToClient(senderId, transport, {
           type: 'CUSTOMER_STATE',
           state: this.callbacks.getLatestCustomerState(),
@@ -494,20 +680,84 @@ export class PosSyncHost {
           });
           return;
         }
-        this.callbacks.onRemoteScan(msg.jan, msg.requestId, msg.deviceName, (feedback) => {
+        this.touchDevice(senderId);
+        // Idempotent retry protection: if this requestId was already processed, resend cached ACK!
+        const cached = this.processedScanAcks.get(msg.requestId);
+        if (cached) {
           this.replyToClient(senderId, transport, {
             type: 'SCAN_RESULT',
             requestId: msg.requestId,
-            feedback,
+            feedback: cached,
           });
-        });
+          return;
+        }
+        this.callbacks.onRemoteScan(
+          msg.jan,
+          msg.requestId,
+          msg.deviceName,
+          (feedback) => {
+            this.cacheScanAck(msg.requestId, feedback);
+            this.replyToClient(senderId, transport, {
+              type: 'SCAN_RESULT',
+              requestId: msg.requestId,
+              feedback,
+            });
+          },
+          msg.quantity
+        );
+        break;
+      }
+      case 'SCAN_UNDO': {
+        if (!this.isAuthorized(senderId)) return;
+        this.touchDevice(senderId);
+        const cached = this.processedScanAcks.get(msg.requestId);
+        if (cached) {
+          this.replyToClient(senderId, transport, {
+            type: 'SCAN_RESULT',
+            requestId: msg.requestId,
+            feedback: cached,
+          });
+          return;
+        }
+        if (this.callbacks.onRemoteUndo) {
+          this.callbacks.onRemoteUndo(
+            msg.productId,
+            msg.jan,
+            msg.requestId,
+            msg.deviceName,
+            (feedback) => {
+              this.cacheScanAck(msg.requestId, feedback);
+              this.replyToClient(senderId, transport, {
+                type: 'SCAN_RESULT',
+                requestId: msg.requestId,
+                feedback,
+              });
+            }
+          );
+        }
         break;
       }
       case 'PING': {
         if (!this.isAuthorized(senderId)) return;
+        this.touchDevice(senderId);
         this.replyToClient(senderId, transport, { type: 'PONG', ts: msg.ts });
         break;
       }
+    }
+  }
+
+  private cacheScanAck(requestId: string, feedback: ScanFeedback): void {
+    this.processedScanAcks.set(requestId, feedback);
+    if (this.processedScanAcks.size > 200) {
+      const firstKey = this.processedScanAcks.keys().next().value;
+      if (firstKey) this.processedScanAcks.delete(firstKey);
+    }
+  }
+
+  private touchDevice(clientId: string): void {
+    const existing = this.devices.get(clientId);
+    if (existing) {
+      existing.lastSeenAt = Date.now();
     }
   }
 
@@ -537,7 +787,7 @@ export class PosSyncHost {
     }
 
     this.sendViaPeer(clientId, env);
-    publishToRelay(this.h2uTopic, env);
+    void publishToRelay(this.h2uTopic, env, this.roomCode, this.callbacks.relaySecret);
   }
 
   broadcastCustomerState(state: CustomerDisplayState): void {
@@ -562,12 +812,18 @@ export class PosSyncHost {
     }
 
     if (this.relayReady && this.devices.size > 0) {
-      publishToRelay(this.h2uTopic, fullEnv);
+      void publishToRelay(this.h2uTopic, fullEnv, this.roomCode, this.callbacks.relaySecret);
     }
   }
 
   private emitDevices(): void {
     this.callbacks.onDevicesChange(Array.from(this.devices.values()));
+  }
+
+  private emitPendingApprovals(): void {
+    this.callbacks.onPendingApprovalsChange?.(
+      Array.from(this.pendingApprovals.values()).map((v) => v.req)
+    );
   }
 
   stop(): void {
@@ -589,7 +845,9 @@ export class PosSyncHost {
     this.connections.clear();
     this.devices.clear();
     this.authenticatedClients.clear();
+    this.pendingApprovals.clear();
     this.emitDevices();
+    this.emitPendingApprovals();
 
     if (this.peer) {
       try {
@@ -607,7 +865,7 @@ export class PosSyncHost {
   }
 }
 
-export type ClientStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export type ClientStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
 export interface SyncClientCallbacks {
   onStatusChange: (
@@ -619,16 +877,28 @@ export interface SyncClientCallbacks {
     bazaarName: string;
     totalAmount: number;
     totalCount: number;
+    channelId?: string;
     encryptedSession?: EncryptedBlob;
   }) => void;
+  onApprovalPending?: (message: string) => void;
   onAuthFailed?: (reason: string) => void;
+  onKicked?: (reason: string) => void;
   onCustomerState?: (state: CustomerDisplayState) => void;
-  onScanResult?: (feedback: ScanFeedback) => void;
+  onScanResult?: (feedback: ScanFeedback, requestId: string) => void;
+  onScanDeliveryState?: (pendingCount: number) => void;
 }
 
 export interface SyncClientOptions {
   authHash?: string;
+  relaySecret?: string;
+  channelId?: string;
   requestWriteAccess?: boolean;
+}
+
+interface PendingAck {
+  env: WireEnvelope;
+  attempts: number;
+  timer: number;
 }
 
 export class PosSyncClient {
@@ -637,6 +907,8 @@ export class PosSyncClient {
   private deviceName: string;
   private callbacks: SyncClientCallbacks;
   private authHash?: string;
+  private relaySecret?: string;
+  private channelId?: string;
   private requestWriteAccess: boolean;
 
   private peer: Peer | null = null;
@@ -650,15 +922,22 @@ export class PosSyncClient {
   private authRejected = false;
   private helloRetryTimer: number | null = null;
   private pollFallbackTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private lastPongAt = 0;
   private lastPolledId = '';
   private helloAttempts = 0;
+  private pendingAcks = new Map<string, PendingAck>();
+
+  private get topicNs(): string {
+    return deriveRelayTopicNamespace(this.roomCode, this.authHash, this.channelId);
+  }
 
   private get u2hTopic(): string {
-    return `${RELAY_PREFIX}-u2h-${this.roomCode.toLowerCase()}`;
+    return `${RELAY_PREFIX}-u2h-${this.topicNs}`;
   }
 
   private get h2uTopic(): string {
-    return `${RELAY_PREFIX}-h2u-${this.roomCode.toLowerCase()}`;
+    return `${RELAY_PREFIX}-h2u-${this.topicNs}`;
   }
 
   constructor(
@@ -673,6 +952,8 @@ export class PosSyncClient {
     this.deviceName = deviceName;
     this.callbacks = callbacks;
     this.authHash = options?.authHash;
+    this.relaySecret = options?.relaySecret;
+    this.channelId = options?.channelId;
     this.requestWriteAccess = Boolean(options?.requestWriteAccess);
   }
 
@@ -692,7 +973,7 @@ export class PosSyncClient {
 
     // 1. Local BroadcastChannel
     if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`ftbpos-room-${this.roomCode}`);
+      this.channel = new BroadcastChannel(`ftbpos-room-${this.topicNs}`);
       this.channel.onmessage = (ev: MessageEvent<WireEnvelope>) => {
         const env = ev.data;
         if (!env || env.senderId === this.clientId || env.target !== 'clients') return;
@@ -721,8 +1002,39 @@ export class PosSyncClient {
     }
   }
 
+  private startHeartbeat(): void {
+    if (this.heartbeatTimer !== null || typeof window === 'undefined') return;
+    this.lastPongAt = Date.now();
+    this.heartbeatTimer = window.setInterval(() => {
+      if (this.destroyed || this.authRejected || !this.activeTransport) return;
+      const now = Date.now();
+      // Send lightweight ping every 5s
+      this.dispatchToHost({
+        msgId: makeMsgId(),
+        senderId: this.clientId,
+        target: 'host',
+        payload: { type: 'PING', ts: now },
+      });
+      // If no PONG/message for 15s, report reconnecting & re-send HELLO
+      if (now - this.lastPongAt > 15000) {
+        this.callbacks.onStatusChange(
+          'reconnecting',
+          this.activeTransport,
+          '親機レジとの応答が途絶えています。自動で再接続しています...'
+        );
+        this.dispatchToHost({
+          msgId: makeMsgId(),
+          senderId: this.clientId,
+          target: 'host',
+          payload: this.buildHelloPayload(),
+        });
+      }
+    }, 5000);
+  }
+
   private markConnected(transport: TransportKind): void {
     if (this.destroyed || this.authRejected) return;
+    this.lastPongAt = Date.now();
     this.stopHandshakeTimers();
     if (
       !this.activeTransport ||
@@ -730,8 +1042,9 @@ export class PosSyncClient {
       (transport === 'peer' && this.activeTransport === 'relay')
     ) {
       this.activeTransport = transport;
-      this.callbacks.onStatusChange('connected', transport);
     }
+    this.callbacks.onStatusChange('connected', this.activeTransport);
+    this.startHeartbeat();
   }
 
   private startRelayClient(): void {
@@ -740,17 +1053,22 @@ export class PosSyncClient {
     const sendHelloViaRelay = () => {
       if (this.destroyed || this.authRejected || this.activeTransport === 'local') return;
       this.helloAttempts++;
-      publishToRelay(this.u2hTopic, {
-        msgId: makeMsgId(),
-        senderId: this.clientId,
-        target: 'host',
-        payload: this.buildHelloPayload(),
-      });
+      void publishToRelay(
+        this.u2hTopic,
+        {
+          msgId: makeMsgId(),
+          senderId: this.clientId,
+          target: 'host',
+          payload: this.buildHelloPayload(),
+        },
+        this.roomCode,
+        this.relaySecret
+      );
       if (this.helloAttempts >= 4 && !this.activeTransport && !this.authRejected) {
         this.callbacks.onStatusChange(
           'connecting',
           undefined,
-          `コード「${this.roomCode}」の親機レジの応答を待っています。親機側で「連携親機」が開いており、4桁コードが一致しているか確認してください。`
+          `コード「${this.roomCode}」の親機レジの応答を待っています。親機側で「連携親機」が起動しているか確認してください。`
         );
       }
     };
@@ -774,7 +1092,7 @@ export class PosSyncClient {
               sendHelloViaRelay();
               return;
             }
-            const env = await decodeNtfyEnvelope(outer);
+            const env = await decodeNtfyEnvelope(outer, this.roomCode, this.relaySecret);
             if (!env || env.senderId === this.clientId || env.target !== 'clients') return;
             if (env.targetClientId && env.targetClientId !== this.clientId) return;
 
@@ -785,48 +1103,58 @@ export class PosSyncClient {
         };
 
         es.onerror = () => {
-          if (this.destroyed || this.activeTransport || this.authRejected) return;
-          this.callbacks.onStatusChange(
-            'connecting',
-            undefined,
-            'HTTPSリレーへ接続中...（自動で再試行しています）'
-          );
+          if (this.destroyed || this.authRejected) return;
+          if (this.activeTransport === 'relay') {
+            this.callbacks.onStatusChange(
+              'reconnecting',
+              'relay',
+              'レジと再接続しています...'
+            );
+          } else if (!this.activeTransport) {
+            this.callbacks.onStatusChange(
+              'connecting',
+              undefined,
+              'HTTPSリレーへ接続中...（自動で再試行しています）'
+            );
+          }
         };
       } catch {
         // fall through to polling
       }
     }
 
-    window.setTimeout(() => {
-      if (!this.destroyed && !this.activeTransport && !this.authRejected) sendHelloViaRelay();
-    }, 500);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        if (!this.destroyed && !this.activeTransport && !this.authRejected) sendHelloViaRelay();
+      }, 500);
 
-    this.helloRetryTimer = window.setInterval(() => {
-      if (!this.activeTransport && !this.destroyed && !this.authRejected) {
-        sendHelloViaRelay();
-      }
-    }, 2500);
-
-    this.pollFallbackTimer = window.setInterval(async () => {
-      if (this.destroyed || this.activeTransport || this.authRejected) return;
-      try {
-        const since = this.lastPolledId || '15s';
-        const res = await fetch(`${RELAY_BASE}/${this.h2uTopic}/json?poll=1&since=${since}`);
-        if (!res.ok) return;
-        const text = await res.text();
-        const lines = text.split('\n').filter((l) => l.trim());
-        for (const line of lines) {
-          const outer = JSON.parse(line) as NtfyEventPayload;
-          if (outer.id) this.lastPolledId = outer.id;
-          const env = await decodeNtfyEnvelope(outer);
-          if (!env || env.senderId === this.clientId || env.target !== 'clients') continue;
-          if (env.targetClientId && env.targetClientId !== this.clientId) continue;
-          this.handleEnvelope(env, 'relay');
+      this.helloRetryTimer = window.setInterval(() => {
+        if (!this.activeTransport && !this.destroyed && !this.authRejected) {
+          sendHelloViaRelay();
         }
-      } catch {
-        // ignore transient poll error
-      }
-    }, 2200);
+      }, 2500);
+
+      this.pollFallbackTimer = window.setInterval(async () => {
+        if (this.destroyed || this.activeTransport || this.authRejected) return;
+        try {
+          const since = this.lastPolledId || '15s';
+          const res = await fetch(`${RELAY_BASE}/${this.h2uTopic}/json?poll=1&since=${since}`);
+          if (!res.ok) return;
+          const text = await res.text();
+          const lines = text.split('\n').filter((l) => l.trim());
+          for (const line of lines) {
+            const outer = JSON.parse(line) as NtfyEventPayload;
+            if (outer.id) this.lastPolledId = outer.id;
+            const env = await decodeNtfyEnvelope(outer, this.roomCode, this.relaySecret);
+            if (!env || env.senderId === this.clientId || env.target !== 'clients') continue;
+            if (env.targetClientId && env.targetClientId !== this.clientId) continue;
+            this.handleEnvelope(env, 'relay');
+          }
+        } catch {
+          // ignore transient poll error
+        }
+      }, 2200);
+    }
   }
 
   private startPeerUpgrade(): void {
@@ -837,7 +1165,7 @@ export class PosSyncClient {
 
       peer.on('open', () => {
         if (this.destroyed || this.authRejected || this.activeTransport === 'local') return;
-        const targetPeerId = `${PEER_PREFIX}${this.roomCode}`;
+        const targetPeerId = `${PEER_PREFIX}${this.topicNs}`;
         const conn = peer.connect(targetPeerId, { reliable: true });
         this.conn = conn;
 
@@ -881,6 +1209,9 @@ export class PosSyncClient {
   private handleEnvelope(env: WireEnvelope, transport: TransportKind): void {
     if (this.isDuplicate(env.msgId)) return;
     const msg = env.payload;
+    if (!msg) return;
+
+    this.lastPongAt = Date.now();
 
     if (msg.type === 'AUTH_FAILED') {
       this.authRejected = true;
@@ -891,22 +1222,47 @@ export class PosSyncClient {
       return;
     }
 
+    if (msg.type === 'KICKED') {
+      this.authRejected = true;
+      this.stopHandshakeTimers();
+      this.activeTransport = null;
+      this.callbacks.onStatusChange('error', undefined, msg.reason);
+      this.callbacks.onKicked?.(msg.reason);
+      return;
+    }
+
+    if (msg.type === 'APPROVAL_PENDING') {
+      this.callbacks.onStatusChange('connecting', transport, msg.message);
+      this.callbacks.onApprovalPending?.(msg.message);
+      return;
+    }
+
     if (msg.type === 'WELCOME') {
       this.markConnected(transport);
       this.callbacks.onWelcome?.({
         bazaarName: msg.bazaarName,
         totalAmount: msg.totalAmount,
         totalCount: msg.totalCount,
+        channelId: msg.channelId,
         encryptedSession: msg.encryptedSession,
       });
     } else if (msg.type === 'CUSTOMER_STATE') {
-      // Only treat broadcast CUSTOMER_STATE as connected if no auth was required or already connected
       if (!this.authHash || this.activeTransport) {
         this.markConnected(transport);
         this.callbacks.onCustomerState?.(msg.state);
       }
     } else if (msg.type === 'SCAN_RESULT') {
-      this.callbacks.onScanResult?.(msg.feedback);
+      const pending = this.pendingAcks.get(msg.requestId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pendingAcks.delete(msg.requestId);
+        this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
+      }
+      this.callbacks.onScanResult?.(msg.feedback, msg.requestId);
+    } else if (msg.type === 'PONG') {
+      if (this.activeTransport) {
+        this.callbacks.onStatusChange('connected', this.activeTransport);
+      }
     }
   }
 
@@ -919,44 +1275,7 @@ export class PosSyncClient {
     } satisfies WireEnvelope);
   }
 
-  sendBarcode(jan: string): string | null {
-    if (!this.activeTransport || this.authRejected) return null;
-    const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const env: WireEnvelope = {
-      msgId: makeMsgId(),
-      senderId: this.clientId,
-      target: 'host',
-      payload: {
-        type: 'SCAN_BARCODE',
-        jan,
-        requestId,
-        deviceName: this.deviceName,
-      },
-    };
-
-    if (this.activeTransport === 'local') {
-      this.channel?.postMessage(env);
-      return requestId;
-    }
-
-    if (this.conn && this.conn.open) {
-      try {
-        this.conn.send(env);
-      } catch {
-        // relay below guarantees delivery
-      }
-    }
-    publishToRelay(this.u2hTopic, env);
-    return requestId;
-  }
-
-  requestState(): void {
-    const env: WireEnvelope = {
-      msgId: makeMsgId(),
-      senderId: this.clientId,
-      target: 'host',
-      payload: { type: 'REQUEST_STATE' },
-    };
+  private dispatchToHost(env: WireEnvelope): void {
     if (this.activeTransport === 'local') {
       this.channel?.postMessage(env);
       return;
@@ -965,15 +1284,83 @@ export class PosSyncClient {
       try {
         this.conn.send(env);
       } catch {
-        // ignore
+        // relay below guarantees delivery
       }
     }
-    publishToRelay(this.u2hTopic, env);
+    void publishToRelay(this.u2hTopic, env, this.roomCode, this.relaySecret);
+  }
+
+  private sendWithAckRetry(requestId: string, payload: SyncMessage): void {
+    const sendAttempt = (attempt: number) => {
+      if (this.destroyed || this.authRejected) return;
+      const env: WireEnvelope = {
+        msgId: makeMsgId(), // new msgId so transport deduper delivers retry, SAME requestId so host dedupes cart add!
+        senderId: this.clientId,
+        target: 'host',
+        payload,
+      };
+      this.dispatchToHost(env);
+
+      if (typeof window !== 'undefined' && attempt < 3) {
+        const timer = window.setTimeout(() => {
+          if (this.pendingAcks.has(requestId)) {
+            sendAttempt(attempt + 1);
+          }
+        }, 3200);
+        this.pendingAcks.set(requestId, { env, attempts: attempt, timer });
+        this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
+      }
+    };
+    sendAttempt(1);
+  }
+
+  sendBarcode(jan: string, quantity = 1): string | null {
+    if (!this.activeTransport || this.authRejected) return null;
+    const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    this.sendWithAckRetry(requestId, {
+      type: 'SCAN_BARCODE',
+      jan,
+      quantity: Math.max(1, Math.min(20, Math.round(quantity))),
+      requestId,
+      deviceName: this.deviceName,
+    });
+    return requestId;
+  }
+
+  sendUndoScan(opts: { productId?: string; jan?: string }): string | null {
+    if (!this.activeTransport || this.authRejected) return null;
+    const requestId = `undo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    this.sendWithAckRetry(requestId, {
+      type: 'SCAN_UNDO',
+      productId: opts.productId,
+      jan: opts.jan,
+      requestId,
+      deviceName: this.deviceName,
+    });
+    return requestId;
+  }
+
+  requestState(): void {
+    this.dispatchToHost({
+      msgId: makeMsgId(),
+      senderId: this.clientId,
+      target: 'host',
+      payload: { type: 'REQUEST_STATE' },
+    });
   }
 
   disconnect(): void {
     this.destroyed = true;
     this.stopHandshakeTimers();
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    for (const [, p] of this.pendingAcks.entries()) {
+      clearTimeout(p.timer);
+    }
+    this.pendingAcks.clear();
+
     if (this.relayEventSource) {
       this.relayEventSource.close();
       this.relayEventSource = null;

@@ -2,8 +2,10 @@ import gasScriptRaw from '../../google-apps-script/Code.gs?raw';
 import type {
   CashCountRecord,
   CertificationBadgeId,
+  OversoldWarning,
   Product,
   SaleRecord,
+  SessionRole,
 } from '../types';
 import { CERTIFICATION_BADGES, getCountryPreset } from '../data/presets';
 import { normalizeJan } from './jan';
@@ -17,9 +19,11 @@ export interface SheetPingResult {
   sheets?: string[];
   supportsDirectEdit?: boolean;
   requiresWriteKey?: boolean;
+  requiresReadAuth?: boolean;
   sessionCode?: string;
   hasSessionPassword?: boolean;
   bazaarName?: string;
+  authToken?: string;
   error?: string;
 }
 
@@ -27,7 +31,20 @@ export interface SheetActionResult {
   ok: boolean;
   spreadsheetName?: string;
   products?: Product[];
+  oversoldWarnings?: OversoldWarning[];
+  conflict?: boolean;
+  remoteProduct?: Product;
+  authToken?: string;
+  expiresAt?: number;
   error?: string;
+}
+
+export interface SheetReadAuth {
+  authToken?: string;
+  code4?: string;
+  passHash?: string;
+  role?: SessionRole;
+  writeKey?: string;
 }
 
 const VALID_BADGES = new Set<CertificationBadgeId>(
@@ -65,6 +82,10 @@ export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Produc
       variant: raw.variant || '',
       name: raw.name || '名称未設定',
       price: Math.max(0, Math.round(Number(raw.price) || 0)),
+      costPrice:
+        raw.costPrice !== undefined
+          ? Math.max(0, Math.round(Number(raw.costPrice) || 0))
+          : undefined,
       initialStock: Math.max(0, Math.round(Number(raw.initialStock) || 0)),
       stock: Math.max(0, Math.round(Number(raw.stock) || 0)),
       category: group.includes('チョコ') ? 'チョコレート' : group,
@@ -75,20 +96,53 @@ export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Produc
         raw.story ||
         `${countryName}の生産者さんが丁寧に作ったフェアトレード商品です。`,
       badges: badges.length > 0 ? badges : ['fairtrade'],
-      updatedAt: now,
+      updatedAt: Number(raw.updatedAt) || now,
     };
   });
 }
 
 // Keep the writer credential on the register, outside backups and pairing data.
 export function getSheetWriteKey(url: string): string {
-  return localStorage.getItem('pos.sheet.writeKey:' + url.trim()) ?? '';
+  try {
+    return typeof localStorage !== 'undefined'
+      ? localStorage.getItem('pos.sheet.writeKey:' + url.trim()) ?? ''
+      : '';
+  } catch {
+    return '';
+  }
 }
 
 export function saveSheetWriteKey(url: string, key: string): void {
-  const name = 'pos.sheet.writeKey:' + url.trim();
-  if (key.trim()) localStorage.setItem(name, key.trim());
-  else localStorage.removeItem(name);
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const name = 'pos.sheet.writeKey:' + url.trim();
+    if (key.trim()) localStorage.setItem(name, key.trim());
+    else localStorage.removeItem(name);
+  } catch {
+    // ignore
+  }
+}
+
+// Short-lived read auth token stored in sessionStorage per sheet URL
+export function getSheetAuthToken(url: string): string {
+  try {
+    return typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem('pos.sheet.authToken:' + url.trim()) ?? ''
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveSheetAuthToken(url: string, token: string): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const name = 'pos.sheet.authToken:' + url.trim();
+    if (token.trim()) sessionStorage.setItem(name, token.trim());
+    else sessionStorage.removeItem(name);
+  } catch {
+    // ignore
+  }
 }
 
 async function postToGas(
@@ -118,14 +172,31 @@ async function postToGas(
         ok: boolean;
         spreadsheetName?: string;
         products?: Array<Partial<Product>>;
+        oversoldWarnings?: OversoldWarning[];
+        conflict?: boolean;
+        remoteProduct?: Partial<Product>;
+        authToken?: string;
+        expiresAt?: number;
         error?: string;
       };
+      if (json.authToken) {
+        saveSheetAuthToken(url, json.authToken);
+      }
       return {
         ok: json.ok,
         spreadsheetName: json.spreadsheetName,
         products: Array.isArray(json.products)
           ? normalizeSheetProducts(json.products)
           : undefined,
+        oversoldWarnings: Array.isArray(json.oversoldWarnings)
+          ? json.oversoldWarnings
+          : undefined,
+        conflict: Boolean(json.conflict),
+        remoteProduct: json.remoteProduct
+          ? normalizeSheetProducts([json.remoteProduct])[0]
+          : undefined,
+        authToken: json.authToken,
+        expiresAt: json.expiresAt,
         error: json.error,
       };
     } catch {
@@ -163,10 +234,13 @@ export async function pingSpreadsheet(webAppUrl: string, writeKey = ''): Promise
     const text = await res.text();
     const result = JSON.parse(text) as SheetPingResult;
     if (!result.ok) return result;
-    if (!result.requiresWriteKey) return { ok: false, error: 'Apps Scriptを最新版に更新し、再デプロイしてください。' };
+    if (!result.requiresWriteKey) {
+      return { ok: false, error: 'Apps Scriptを最新版に更新し、再デプロイしてください。' };
+    }
     if (writeKey) {
       const check = await postToGas(webAppUrl, { action: 'checkWriteKey' }, writeKey);
       if (!check.ok) return check;
+      result.authToken = check.authToken;
     }
     return result;
   } catch (err) {
@@ -192,42 +266,49 @@ export async function syncAllToSpreadsheet(
   });
 }
 
+/**
+ * Lean delta sale recording: sends ONLY the single sale + ONLY the involved products
+ * (massive bandwidth reduction compared to sending the full catalog & full sales log).
+ */
 export async function recordSaleToSpreadsheet(
   webAppUrl: string,
   sale: SaleRecord,
-  products: Product[],
-  sales: SaleRecord[]
+  involvedProducts: Product[]
 ): Promise<SheetActionResult> {
+  const involvedIds = new Set(sale.items.map((i) => i.productId));
+  const subset = involvedProducts.filter((p) => involvedIds.has(p.id));
   return postToGas(webAppUrl, {
     action: 'recordSale',
     sale,
-    products: stripLargeImages(products),
-    sales,
+    products: stripLargeImages(subset),
   });
 }
 
 export async function cancelSaleToSpreadsheet(
   webAppUrl: string,
   sale: SaleRecord,
-  products: Product[],
-  sales: SaleRecord[]
+  involvedProducts: Product[]
 ): Promise<SheetActionResult> {
+  const involvedIds = new Set(sale.items.map((i) => i.productId));
+  const subset = involvedProducts.filter((p) => involvedIds.has(p.id));
   return postToGas(webAppUrl, {
     action: 'cancelSale',
     saleId: sale.id,
     sale,
-    products: stripLargeImages(products),
-    sales,
+    products: stripLargeImages(subset),
   });
 }
 
 export async function upsertProductToSpreadsheet(
   webAppUrl: string,
-  product: Product
+  product: Product,
+  opts?: { baseUpdatedAt?: number; force?: boolean }
 ): Promise<SheetActionResult> {
   return postToGas(webAppUrl, {
     action: 'upsertProduct',
     product: stripImage(product),
+    baseUpdatedAt: opts?.baseUpdatedAt,
+    force: opts?.force,
   });
 }
 
@@ -245,14 +326,18 @@ export async function deleteProductFromSpreadsheet(
 
 export async function syncProductsToSpreadsheet(
   webAppUrl: string,
-  products: Product[],
-  sales: SaleRecord[]
+  products: Product[]
 ): Promise<SheetActionResult> {
   return postToGas(webAppUrl, {
     action: 'syncProducts',
     products: stripLargeImages(products),
-    sales,
   });
+}
+
+export async function reconcileStockOnSpreadsheet(
+  webAppUrl: string
+): Promise<SheetActionResult> {
+  return postToGas(webAppUrl, { action: 'reconcileStock' });
 }
 
 export async function recordCashCountToSpreadsheet(
@@ -284,12 +369,14 @@ export async function registerSessionToSpreadsheet(
 
 export async function verifySessionWithSpreadsheet(
   webAppUrl: string,
-  credentials: { code4: string; passHash: string }
+  credentials: { code4: string; passHash: string; role?: SessionRole }
 ): Promise<{
   ok: boolean;
   spreadsheetName?: string;
   sessionCode?: string;
   bazaarName?: string;
+  authToken?: string;
+  expiresAt?: number;
   products?: Product[];
   error?: string;
 }> {
@@ -308,6 +395,7 @@ export async function verifySessionWithSpreadsheet(
         action: 'verifySession',
         code4: credentials.code4,
         passHash: credentials.passHash,
+        role: credentials.role ?? 'dashboard',
       }),
     });
     const text = await res.text();
@@ -316,17 +404,24 @@ export async function verifySessionWithSpreadsheet(
       spreadsheetName?: string;
       sessionCode?: string;
       bazaarName?: string;
+      authToken?: string;
+      expiresAt?: number;
       products?: Array<Partial<Product>>;
       error?: string;
     };
     if (!json.ok) {
       return { ok: false, error: json.error || 'スプレッドシートでの認証に失敗しました。' };
     }
+    if (json.authToken) {
+      saveSheetAuthToken(url, json.authToken);
+    }
     return {
       ok: true,
       spreadsheetName: json.spreadsheetName,
       sessionCode: json.sessionCode,
       bazaarName: json.bazaarName,
+      authToken: json.authToken,
+      expiresAt: json.expiresAt,
       products: Array.isArray(json.products)
         ? normalizeSheetProducts(json.products)
         : undefined,
@@ -342,7 +437,22 @@ export async function verifySessionWithSpreadsheet(
   }
 }
 
-export async function pullProductsFromSpreadsheet(webAppUrl: string): Promise<{
+function buildReadAuthPayload(webAppUrl: string, auth?: SheetReadAuth): Record<string, unknown> {
+  const token = auth?.authToken || getSheetAuthToken(webAppUrl);
+  const wk = auth?.writeKey || getSheetWriteKey(webAppUrl);
+  return {
+    ...(token ? { authToken: token } : {}),
+    ...(wk ? { writeKey: wk } : {}),
+    ...(auth?.code4 ? { code4: auth.code4 } : {}),
+    ...(auth?.passHash ? { passHash: auth.passHash } : {}),
+    ...(auth?.role ? { role: auth.role } : {}),
+  };
+}
+
+export async function pullProductsFromSpreadsheet(
+  webAppUrl: string,
+  auth?: SheetReadAuth
+): Promise<{
   ok: boolean;
   products: Product[];
   spreadsheetName?: string;
@@ -353,10 +463,15 @@ export async function pullProductsFromSpreadsheet(webAppUrl: string): Promise<{
     return { ok: false, products: [], error: 'ウェブアプリURLが設定されていません。' };
   }
   try {
-    const sep = baseUrl.includes('?') ? '&' : '?';
-    const res = await fetch(`${baseUrl}${sep}action=pullProducts`, {
-      method: 'GET',
+    // Use POST so authToken/passHash never leak into URL query logs
+    const res = await fetch(baseUrl, {
+      method: 'POST',
       redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'pullProducts',
+        ...buildReadAuthPayload(baseUrl, auth),
+      }),
     });
     const text = await res.text();
     const json = JSON.parse(text) as {
@@ -391,11 +506,17 @@ export async function pullProductsFromSpreadsheet(webAppUrl: string): Promise<{
   }
 }
 
-export async function fetchDashboardFromSpreadsheet(webAppUrl: string): Promise<{
+export async function fetchDashboardFromSpreadsheet(
+  webAppUrl: string,
+  auth?: SheetReadAuth,
+  since?: number
+): Promise<{
   ok: boolean;
   spreadsheetName?: string;
   products: Product[];
   sales: SaleRecord[];
+  isDelta?: boolean;
+  timestamp?: number;
   error?: string;
 }> {
   const baseUrl = normalizeWebAppUrl(webAppUrl);
@@ -408,10 +529,15 @@ export async function fetchDashboardFromSpreadsheet(webAppUrl: string): Promise<
     };
   }
   try {
-    const sep = baseUrl.includes('?') ? '&' : '?';
-    const res = await fetch(`${baseUrl}${sep}action=getDashboard`, {
-      method: 'GET',
+    const res = await fetch(baseUrl, {
+      method: 'POST',
       redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'getDashboard',
+        ...(since ? { since } : {}),
+        ...buildReadAuthPayload(baseUrl, auth),
+      }),
     });
     const text = await res.text();
     const json = JSON.parse(text) as {
@@ -419,6 +545,8 @@ export async function fetchDashboardFromSpreadsheet(webAppUrl: string): Promise<
       spreadsheetName?: string;
       products?: Array<Partial<Product>>;
       sales?: SaleRecord[];
+      isDelta?: boolean;
+      timestamp?: number;
       error?: string;
     };
 
@@ -438,6 +566,8 @@ export async function fetchDashboardFromSpreadsheet(webAppUrl: string): Promise<
       spreadsheetName: json.spreadsheetName,
       products,
       sales,
+      isDelta: Boolean(json.isDelta),
+      timestamp: json.timestamp,
     };
   } catch (err) {
     return {

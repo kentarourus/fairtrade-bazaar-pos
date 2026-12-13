@@ -1,44 +1,49 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Banknote,
   Camera,
   CameraOff,
   CheckCircle2,
   Clock,
-  Cloud,
-  CloudOff,
+  Coins,
   Delete,
+  Flame,
   Home,
   Keyboard,
   Minus,
   Package,
+  Pin,
   Plus,
   QrCode,
-  RefreshCw,
   ScanBarcode,
   Search,
   ShoppingBag,
   Trash2,
   Undo2,
+  User,
   Volume2,
   VolumeX,
   Wifi,
   XCircle,
 } from 'lucide-react';
-import type { ConnectedDevice, Product, ScanFeedback } from '../types';
+import type { Product, ScanFeedback } from '../types';
 import type { PosStore } from '../hooks/usePosStore';
+import type { HostSyncController } from '../hooks/useHostSync';
 import type { AdminTab } from './AdminView';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { PairingModal } from '../components/PairingModal';
 import { CountryTag } from '../components/ProductBadges';
-import { PosSyncHost, type HostStatus } from '../utils/sync';
+import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import { normalizeJan } from '../utils/jan';
 import { unlockAudio } from '../utils/sound';
 
 interface RegisterViewProps {
   store: PosStore;
-  initialHostEnabled?: boolean;
+  hostSync: HostSyncController;
   onGoHome: () => void;
   onOpenDashboard: () => void;
   onOpenAdminWithJan: (jan?: string, targetTab?: AdminTab) => void;
@@ -56,33 +61,24 @@ interface CashSuggestion {
   isExact?: boolean;
 }
 
-/**
- * Generates realistic one-tap payment suggestions from the current cart total
- * (e.g. ¥534 -> ちょうど ¥534, ¥550, ¥600, ¥1,000, ¥1,034).
- */
 function buildSmartCashSuggestions(total: number): CashSuggestion[] {
   if (total <= 0) return [];
   const results: CashSuggestion[] = [
     { amount: total, label: 'ちょうど', sub: `¥${total.toLocaleString()}`, isExact: true },
   ];
   const seen = new Set<number>([total]);
-
   const candidates: Array<{ amount: number; sub?: string }> = [];
   const ceilTo = (unit: number) => Math.ceil(total / unit) * unit;
 
   const next50 = ceilTo(50);
   if (next50 > total && next50 - total < 50) candidates.push({ amount: next50 });
-
   const next100 = ceilTo(100);
   if (next100 > total) candidates.push({ amount: next100 });
-
   const next500 = ceilTo(500);
   if (next500 > total) candidates.push({ amount: next500 });
-
   const next1000 = ceilTo(1000);
   if (next1000 > total) candidates.push({ amount: next1000 });
 
-  // Classic ¥500 change helper (e.g. ¥534 -> ¥1,034 for ¥500 change)
   if (total >= 500 && total < 5000 && total % 500 !== 0) {
     const plus500 = total + 500;
     if (plus500 > next1000 && plus500 < next1000 + 500) {
@@ -94,7 +90,6 @@ function buildSmartCashSuggestions(total: number): CashSuggestion[] {
     if (bill > total) candidates.push({ amount: bill });
   }
 
-  // Sort ascending and keep the 4 most useful buttons after "ちょうど"
   candidates.sort((a, b) => a.amount - b.amount);
   for (const c of candidates) {
     if (results.length >= 5) break;
@@ -106,46 +101,75 @@ function buildSmartCashSuggestions(total: number): CashSuggestion[] {
       sub: c.sub ?? `釣¥${(c.amount - total).toLocaleString()}`,
     });
   }
-
   return results;
+}
+
+/**
+ * Breaks down change amount into Japanese bills & coins so students can hand back exact change easily.
+ */
+export function buildChangeBreakdown(changeAmount: number): Array<{ label: string; count: number }> {
+  let rem = Math.max(0, Math.round(changeAmount));
+  if (rem === 0) return [];
+  const units = [
+    { value: 10000, label: '1万円札' },
+    { value: 5000, label: '5千円札' },
+    { value: 1000, label: '千円札' },
+    { value: 500, label: '500円' },
+    { value: 100, label: '100円' },
+    { value: 50, label: '50円' },
+    { value: 10, label: '10円' },
+    { value: 5, label: '5円' },
+    { value: 1, label: '1円' },
+  ];
+  const out: Array<{ label: string; count: number }> = [];
+  for (const u of units) {
+    if (rem >= u.value) {
+      const count = Math.floor(rem / u.value);
+      rem -= count * u.value;
+      out.push({ label: u.label, count });
+    }
+  }
+  return out;
+}
+
+interface TenderLogStep {
+  prevValue: string;
+  chipLabel: string;
+  mode: 'set' | 'add';
 }
 
 export function RegisterView({
   store,
-  initialHostEnabled = false,
+  hostSync,
   onGoHome,
   onOpenDashboard,
   onOpenAdminWithJan,
 }: RegisterViewProps) {
-  const [cameraOpen, setCameraOpen] = useState<boolean>(!initialHostEnabled);
-  const [hostEnabled, setHostEnabled] = useState<boolean>(initialHostEnabled);
-  const [pairingOpen, setPairingOpen] = useState<boolean>(initialHostEnabled);
-  const [hostStatus, setHostStatus] = useState<HostStatus>('offline');
-  const [hostError, setHostError] = useState<string | undefined>(undefined);
-  const [devices, setDevices] = useState<ConnectedDevice[]>([]);
+  const [cameraOpen, setCameraOpen] = useState<boolean>(!hostSync.enabled);
+  const [pairingOpen, setPairingOpen] = useState<boolean>(false);
+
+  // Item 7: Explicit Register Step ('items' vs 'payment') so small tablets never hide Checkout button!
+  const [registerStep, setRegisterStep] = useState<'items' | 'payment'>('items');
 
   const [manualInput, setManualInput] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('すべて');
   const [receivedInput, setReceivedInput] = useState<string>('');
-  const [receivedHistory, setReceivedHistory] = useState<string[]>([]);
+  const [tenderLog, setTenderLog] = useState<TenderLogStep[]>([]);
   const [showNumpad, setShowNumpad] = useState<boolean>(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
+  const [clockText, setClockText] = useState<string>(() => formatClock());
+
+  // Reset tender & return to items step whenever cart becomes empty
   useEffect(() => {
     if (store.cart.length === 0) {
       setReceivedInput('');
-      setReceivedHistory([]);
+      setTenderLog([]);
       setCheckoutError(null);
+      setRegisterStep('items');
     }
   }, [store.cart.length]);
-
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
-  const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
-  const [recentRemoteScan, setRecentRemoteScan] = useState<string | null>(null);
-  const [clockText, setClockText] = useState<string>(() => formatClock());
-
-  const hostRef = useRef<PosSyncHost | null>(null);
-  const customerStateRef = useRef(store.customerDisplayState);
-  customerStateRef.current = store.customerDisplayState;
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockText(formatClock()), 15000);
@@ -153,60 +177,12 @@ export function RegisterView({
   }, []);
 
   const triggerFlash = useCallback((status: ScanFeedback['status']) => {
-    setFlashState(status === 'added' ? 'ok' : 'error');
+    setFlashState(status === 'added' || status === 'undone' ? 'ok' : 'error');
     window.setTimeout(() => setFlashState('idle'), 500);
   }, []);
 
-  // Host sync lifecycle
-  useEffect(() => {
-    if (!hostEnabled) {
-      hostRef.current?.stop();
-      hostRef.current = null;
-      setHostStatus('offline');
-      setHostError(undefined);
-      setDevices([]);
-      return;
-    }
-
-    const host = new PosSyncHost(store.roomCode, {
-      onStatusChange: (st, err) => {
-        setHostStatus(st);
-        setHostError(err);
-      },
-      onDevicesChange: (list) => setDevices(list),
-      onRemoteScan: (jan, _reqId, deviceName, reply) => {
-        const fb = store.addProductByJan(jan, { playSound: true });
-        triggerFlash(fb.status);
-        setRecentRemoteScan(`${deviceName} から受信`);
-        window.setTimeout(() => setRecentRemoteScan(null), 2200);
-        reply(fb);
-      },
-      getLatestCustomerState: () => customerStateRef.current,
-      requiredPassHash: store.session?.passHash,
-      getEncryptedSessionForClient: store.buildEncryptedSessionForClient,
-    });
-
-    hostRef.current = host;
-    host.start();
-
-    return () => {
-      host.stop();
-      if (hostRef.current === host) hostRef.current = null;
-    };
-  }, [
-    hostEnabled,
-    store.roomCode,
-    store.session?.passHash,
-    store.buildEncryptedSessionForClient,
-    store.addProductByJan,
-    triggerFlash,
-  ]);
-
-  useEffect(() => {
-    if (hostEnabled && hostRef.current) {
-      hostRef.current.broadcastCustomerState(store.customerDisplayState);
-    }
-  }, [hostEnabled, store.customerDisplayState]);
+  const combinedFlash =
+    hostSync.lastRemoteFlash !== 'idle' ? hostSync.lastRemoteFlash : flashState;
 
   const handleCameraDetected = useCallback(
     (jan: string) => {
@@ -223,8 +199,6 @@ export function RegisterView({
     if (!raw) return;
 
     const cleanDigits = normalizeJan(raw);
-
-    // 1. Exact JAN or supplier productCode match (e.g. 4524295004032 or 39141)
     const exactMatch = store.products.find(
       (p) =>
         (cleanDigits.length > 0 && normalizeJan(p.jan) === cleanDigits) ||
@@ -239,7 +213,6 @@ export function RegisterView({
       return;
     }
 
-    // 2. Full 8 or 13 digit unregistered JAN -> offer instant registration
     if (cleanDigits.length === 8 || cleanDigits.length === 13) {
       const fb = store.addProductByJan(cleanDigits, { playSound: true });
       triggerFlash(fb.status);
@@ -247,7 +220,6 @@ export function RegisterView({
       return;
     }
 
-    // 3. Single filtered product match
     const q = raw.toLowerCase();
     const matches = store.products.filter(
       (p) =>
@@ -262,6 +234,22 @@ export function RegisterView({
       setManualInput('');
     }
   };
+
+  // Item 7: Popular / Pinned quick-access top products
+  const topProducts = useMemo(() => {
+    const soldCounts = new Map<string, number>();
+    for (const sale of store.sales) {
+      if (sale.status !== 'completed') continue;
+      for (const item of sale.items) {
+        soldCounts.set(item.productId, (soldCounts.get(item.productId) ?? 0) + item.quantity);
+      }
+    }
+    const pinned = store.products.filter((p) => p.pinned);
+    const popular = [...store.products]
+      .filter((p) => !p.pinned && (soldCounts.get(p.id) ?? 0) > 0)
+      .sort((a, b) => (soldCounts.get(b.id) ?? 0) - (soldCounts.get(a.id) ?? 0));
+    return [...pinned, ...popular].slice(0, 4);
+  }, [store.products, store.sales]);
 
   const groups = useMemo(() => {
     const set = new Set<string>(['すべて']);
@@ -301,30 +289,37 @@ export function RegisterView({
     [store.totalAmount]
   );
 
-  const updateReceivedWithHistory = (nextVal: string) => {
+  const addDenomination = (delta: number) => {
+    unlockAudio();
     setCheckoutError(null);
-    setReceivedHistory((prev) => [...prev.slice(-19), receivedInput]);
-    setReceivedInput(nextVal);
-  };
-
-  const addBill = (delta: number) => {
-    unlockAudio();
     const next = (Number(receivedInput) || 0) + delta;
-    updateReceivedWithHistory(String(next));
+    setTenderLog((prev) => [
+      ...prev.slice(-19),
+      { prevValue: receivedInput, chipLabel: `+¥${delta.toLocaleString()}`, mode: 'add' },
+    ]);
+    setReceivedInput(String(next));
   };
 
-  const setSuggestedAmount = (amount: number) => {
+  const setSuggestedAmount = (amount: number, label?: string) => {
     unlockAudio();
-    updateReceivedWithHistory(String(amount));
+    setCheckoutError(null);
+    setTenderLog([
+      {
+        prevValue: receivedInput,
+        chipLabel: label ? `${label}(¥${amount.toLocaleString()})` : `¥${amount.toLocaleString()}に設定`,
+        mode: 'set',
+      },
+    ]);
+    setReceivedInput(String(amount));
   };
 
   const undoReceived = () => {
     unlockAudio();
     setCheckoutError(null);
-    setReceivedHistory((prev) => {
+    setTenderLog((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
-      setReceivedInput(last);
+      setReceivedInput(last.prevValue);
       return prev.slice(0, -1);
     });
   };
@@ -332,7 +327,8 @@ export function RegisterView({
   const clearReceived = () => {
     unlockAudio();
     if (!receivedInput) return;
-    updateReceivedWithHistory('');
+    setTenderLog([]);
+    setReceivedInput('');
   };
 
   const handleNumpad = (key: string) => {
@@ -343,11 +339,20 @@ export function RegisterView({
       return;
     }
     if (key === 'BS') {
-      updateReceivedWithHistory(receivedInput.slice(0, -1));
+      const nextVal = receivedInput.slice(0, -1);
+      setTenderLog((prev) => [
+        ...prev.slice(-19),
+        { prevValue: receivedInput, chipLabel: '1文字削除', mode: 'set' },
+      ]);
+      setReceivedInput(nextVal);
       return;
     }
     const next = ((receivedInput === '0' ? '' : receivedInput) + key).slice(0, 7);
-    updateReceivedWithHistory(next);
+    setTenderLog((prev) => [
+      ...prev.slice(-19),
+      { prevValue: receivedInput, chipLabel: `入力:${key}`, mode: 'set' },
+    ]);
+    setReceivedInput(next);
   };
 
   const handleCompleteCheckout = async () => {
@@ -358,8 +363,9 @@ export function RegisterView({
     try {
       await store.completeSale(receivedAmount);
       setReceivedInput('');
-      setReceivedHistory([]);
+      setTenderLog([]);
       setShowNumpad(false);
+      setRegisterStep('items');
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : '会計処理に失敗しました');
     } finally {
@@ -398,16 +404,19 @@ export function RegisterView({
     );
   };
 
-  const sheetLinked = Boolean(
-    store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl.trim()
+  const changeBreakdown = useMemo(
+    () => (store.lastCompletedSale ? buildChangeBreakdown(store.lastCompletedSale.changeAmount) : []),
+    [store.lastCompletedSale]
   );
 
+  const pendingTotal = Math.max(store.pendingOutboxCount, store.unsyncedSalesCount);
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-100 text-slate-900">
+    <div className="flex min-h-screen flex-col bg-slate-100 pb-20 text-slate-900 lg:pb-0">
       {/* Store POS Top Utility Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 px-3 py-2 text-white sm:px-4">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onGoHome}
@@ -418,59 +427,54 @@ export function RegisterView({
             </button>
             <div className="h-5 w-px bg-slate-700" />
             <div className="flex items-center gap-2">
-              <h1 className="text-sm font-black tracking-tight sm:text-base">
+              <h1 className="max-w-[160px] truncate text-sm font-black tracking-tight sm:max-w-none sm:text-base">
                 {store.settings.bazaarName}
               </h1>
               <span className="hidden rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-400 md:inline">
-                {hostEnabled ? `親機: ${store.roomCode}` : '単独レジ'}
+                {store.settings.registerId} / {hostSync.enabled ? `親機:${store.roomCode}` : '単独'}
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {/* Item 17: Quick Operator Switcher */}
+            <label className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-bold text-slate-200">
+              <User className="h-3.5 w-3.5 text-emerald-400" />
+              <select
+                value={store.settings.currentOperator}
+                onChange={(e) => store.setCurrentOperator(e.target.value)}
+                aria-label="担当者選択"
+                className="bg-transparent text-xs font-bold text-white outline-none"
+              >
+                {store.settings.operators.map((op) => (
+                  <option key={op} value={op} className="bg-slate-900 text-white">
+                    {op}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <span className="hidden items-center gap-1 rounded-md bg-slate-800 px-2 py-1.5 font-mono text-xs font-bold text-slate-300 xl:inline-flex">
               <Clock className="h-3.5 w-3.5 text-slate-400" />
               {clockText}
             </span>
 
-            {/* Spreadsheet Sync Indicator */}
-            <button
-              type="button"
+            {/* Item 11: 6-State Clear Sync Badge */}
+            <SyncStatusBadge
+              state={store.sheetSyncState}
+              pendingCount={pendingTotal}
+              lastSyncedAt={store.settings.spreadsheet.lastSyncedAt}
+              lastError={store.sheetSyncError}
+              conflictCount={store.syncConflicts.length}
+              compact
               onClick={() => {
-                if (sheetLinked && store.unsyncedSalesCount > 0) {
-                  store.syncAllToSheet();
+                if (pendingTotal > 0 && store.sheetSyncState !== 'readonly') {
+                  void store.flushOutbox();
                 } else {
                   onOpenAdminWithJan(undefined, 'sheets');
                 }
               }}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
-                !sheetLinked
-                  ? 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white'
-                  : store.sheetSyncState === 'syncing'
-                  ? 'bg-sky-700 text-white'
-                  : store.sheetSyncState === 'error' || store.unsyncedSalesCount > 0
-                  ? 'bg-amber-600 text-white hover:bg-amber-500'
-                  : 'bg-emerald-900/80 text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-900'
-              }`}
-              title="Googleスプレッドシート同期ステータス"
-            >
-              {store.sheetSyncState === 'syncing' ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              ) : sheetLinked ? (
-                <Cloud className="h-3.5 w-3.5" />
-              ) : (
-                <CloudOff className="h-3.5 w-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {!sheetLinked
-                  ? 'シート未連携'
-                  : store.sheetSyncState === 'syncing'
-                  ? '同期中'
-                  : store.unsyncedSalesCount > 0
-                  ? `未送信${store.unsyncedSalesCount}`
-                  : 'シート同期済'}
-              </span>
-            </button>
+            />
 
             <button
               type="button"
@@ -485,26 +489,26 @@ export function RegisterView({
               }`}
             >
               {cameraOpen ? <Camera className="h-4 w-4" /> : <CameraOff className="h-4 w-4" />}
-              <span>カメラ{cameraOpen ? 'ON' : 'OFF'}</span>
+              <span className="hidden sm:inline">カメラ{cameraOpen ? 'ON' : 'OFF'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                if (!hostEnabled) setHostEnabled(true);
+                if (!hostSync.enabled) hostSync.setEnabled(true);
                 setPairingOpen(true);
               }}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
-                hostEnabled
+                hostSync.enabled
                   ? 'bg-sky-600 text-white hover:bg-sky-500'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
               }`}
             >
-              {hostEnabled ? <Wifi className="h-4 w-4" /> : <QrCode className="h-4 w-4" />}
-              <span>端末連携</span>
-              {hostEnabled && (
+              {hostSync.enabled ? <Wifi className="h-4 w-4" /> : <QrCode className="h-4 w-4" />}
+              <span>連携</span>
+              {hostSync.enabled && (
                 <span className="rounded bg-black/30 px-1.5 py-0.5 text-[10px]">
-                  {devices.length}台
+                  {hostSync.devices.length}台
                 </span>
               )}
             </button>
@@ -546,15 +550,21 @@ export function RegisterView({
 
       {/* Main Split POS Workspace */}
       <main className="mx-auto grid w-full max-w-[1440px] flex-1 gap-3 p-3 lg:grid-cols-12">
-        {/* LEFT PANE */}
-        <section className="flex flex-col gap-3 lg:col-span-7">
+        {/* LEFT PANE: Scanning & Catalog (hidden on mobile/portrait when in Payment step) */}
+        <section
+          className={`flex flex-col gap-3 lg:col-span-7 ${
+            registerStep === 'payment' ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
           {/* Fixed-Height Scan Status Bar */}
           <div
             className={`flex min-h-[54px] flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm font-bold transition-colors ${
               !store.lastFeedback
                 ? 'border-slate-300 bg-white text-slate-600'
-                : store.lastFeedback.status === 'added'
+                : store.lastFeedback.status === 'added' || store.lastFeedback.status === 'undone'
                 ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                : store.lastFeedback.status === 'change_handoff'
+                ? 'border-sky-500 bg-sky-50 text-sky-950'
                 : store.lastFeedback.status === 'not_found'
                 ? 'border-amber-500 bg-amber-50 text-amber-950'
                 : 'border-red-500 bg-red-50 text-red-950'
@@ -563,9 +573,10 @@ export function RegisterView({
             <div className="flex items-center gap-2.5">
               {!store.lastFeedback ? (
                 <ScanBarcode className="h-5 w-5 shrink-0 text-slate-400" />
-              ) : store.lastFeedback.status === 'added' ? (
+              ) : store.lastFeedback.status === 'added' || store.lastFeedback.status === 'undone' ? (
                 <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-              ) : store.lastFeedback.status === 'not_found' ? (
+              ) : store.lastFeedback.status === 'not_found' ||
+                store.lastFeedback.status === 'change_handoff' ? (
                 <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
               ) : (
                 <XCircle className="h-5 w-5 shrink-0 text-red-600" />
@@ -582,7 +593,7 @@ export function RegisterView({
                     <div className="mt-0.5 text-xs font-semibold text-emerald-800">
                       単価 ¥{store.lastFeedback.price?.toLocaleString()} ／ 会計後の残在庫:{' '}
                       {store.lastFeedback.remainingStock}個
-                      {recentRemoteScan ? `（${recentRemoteScan}）` : ''}
+                      {hostSync.recentRemoteScan ? `（${hostSync.recentRemoteScan}）` : ''}
                     </div>
                   )}
               </div>
@@ -599,15 +610,15 @@ export function RegisterView({
             )}
           </div>
 
-          {/* Built-in Camera Scanner */}
-          {cameraOpen && (
+          {/* Built-in Camera Scanner (paused automatically while change handoff modal is open) */}
+          {cameraOpen && !store.lastCompletedSale && (
             <BarcodeScanner
               mode="jan"
-              active={cameraOpen}
+              active={cameraOpen && !store.lastCompletedSale}
               cooldownMs={store.settings.scanCooldownMs}
               onDetected={handleCameraDetected}
               compact
-              flashState={flashState}
+              flashState={combinedFlash}
             />
           )}
 
@@ -619,7 +630,7 @@ export function RegisterView({
                 type="text"
                 value={manualInput}
                 onChange={(e) => setManualInput(e.target.value)}
-                placeholder="JANコード / 商品番号(例: 39141) / 種類名(例: 抹茶, オレンジ)で検索・読込"
+                placeholder="JANコード / 商品番号(例: 39141) / 種類名(例: 抹茶, オレンジ)で検索"
                 className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10"
               />
             </div>
@@ -631,6 +642,49 @@ export function RegisterView({
             </button>
           </form>
 
+          {/* Item 7: Pinned / Frequently Sold Quick Strip */}
+          {topProducts.length > 0 && !manualInput.trim() && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-2.5">
+              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-black text-amber-950">
+                <Flame className="h-3.5 w-3.5 text-amber-600" />
+                よく売れる商品・固定ショートカット
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {topProducts.map((p) => {
+                  const inCart = cartQtyMap.get(p.id) ?? 0;
+                  const blocked = p.stock <= 0 || inCart >= p.stock;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={blocked}
+                      onClick={() => {
+                        unlockAudio();
+                        const fb = store.addProductById(p.id, { playSound: true });
+                        triggerFlash(fb.status);
+                      }}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-left transition hover:border-slate-900 active:scale-[0.98] disabled:opacity-40"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-black text-slate-900">
+                          {p.variant || p.name}
+                        </div>
+                        <div className="tabular-nums text-[11px] font-bold text-emerald-700">
+                          ¥{p.price.toLocaleString()}
+                        </div>
+                      </div>
+                      {inCart > 0 && (
+                        <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-black text-white">
+                          ×{inCart}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Product Group Tabs */}
           <div className="flex gap-1.5 overflow-x-auto border-b border-slate-300 pb-2">
             {groups.map((grp) => (
@@ -638,7 +692,7 @@ export function RegisterView({
                 key={grp}
                 type="button"
                 onClick={() => setSelectedGroup(grp)}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                className={`shrink-0 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
                   selectedGroup === grp
                     ? 'bg-slate-900 text-white'
                     : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -649,80 +703,98 @@ export function RegisterView({
             ))}
           </div>
 
-          {/* Store POS Product Grid */}
+          {/* Store POS Product Grid (Larger images & touch-friendly cards) */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             {filteredProducts.map((p) => {
               const inCart = cartQtyMap.get(p.id) ?? 0;
               const blocked = p.stock <= 0 || inCart >= p.stock;
               return (
-                <button
+                <div
                   key={p.id}
-                  type="button"
-                  disabled={blocked}
-                  onClick={() => {
-                    unlockAudio();
-                    const fb = store.addProductById(p.id, { playSound: true });
-                    triggerFlash(fb.status);
-                  }}
-                  className={`group relative flex flex-col overflow-hidden rounded-xl border text-left transition ${
+                  className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
                     blocked
                       ? 'border-slate-200 bg-slate-200/70 opacity-60'
                       : inCart > 0
-                      ? 'border-emerald-600 bg-white ring-1 ring-emerald-600 hover:shadow-md active:scale-[0.98]'
-                      : 'border-slate-300 bg-white hover:border-slate-900 hover:shadow-sm active:scale-[0.98]'
+                      ? 'border-emerald-600 bg-white ring-1 ring-emerald-600'
+                      : 'border-slate-300 bg-white hover:border-slate-900 hover:shadow-sm'
                   }`}
                 >
-                  <div className="relative h-20 w-full overflow-hidden border-b border-slate-200 bg-slate-100">
-                    {p.imageDataUrl ? (
-                      <img
-                        src={p.imageDataUrl}
-                        alt={p.name}
-                        className={`h-full w-full object-cover ${blocked ? 'grayscale' : ''}`}
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-xs font-bold text-slate-400">
-                        NO IMAGE
-                      </div>
-                    )}
-                    <div className="absolute right-1.5 top-1.5">{renderStockPill(p)}</div>
-                    {inCart > 0 && (
-                      <div className="tabular-nums absolute bottom-1.5 left-1.5 rounded bg-emerald-700 px-2 py-0.5 text-[11px] font-black text-white shadow">
-                        ×{inCart}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-1 flex-col justify-between p-2.5">
-                    <div>
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-slate-500">
-                        <span className="truncate">{p.group}</span>
-                        {p.productCode && (
-                          <span className="shrink-0 font-mono text-slate-700">
-                            #{p.productCode}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 line-clamp-2 text-xs font-black leading-snug text-slate-900 sm:text-sm">
-                        {p.variant || p.name}
-                      </div>
-                      <div className="mt-1">
-                        <CountryTag
-                          countryCode={p.countryCode}
-                          countryName={p.countryName}
-                          size="xs"
+                  <button
+                    type="button"
+                    disabled={blocked}
+                    onClick={() => {
+                      unlockAudio();
+                      const fb = store.addProductById(p.id, { playSound: true });
+                      triggerFlash(fb.status);
+                    }}
+                    className="flex flex-1 flex-col text-left active:scale-[0.98]"
+                  >
+                    <div className="relative h-24 w-full overflow-hidden border-b border-slate-200 bg-slate-100">
+                      {p.imageDataUrl ? (
+                        <img
+                          src={p.imageDataUrl}
+                          alt={p.name}
+                          className={`h-full w-full object-cover ${blocked ? 'grayscale' : ''}`}
                         />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-xs font-bold text-slate-400">
+                          NO IMAGE
+                        </div>
+                      )}
+                      <div className="absolute right-1.5 top-1.5">{renderStockPill(p)}</div>
+                      {inCart > 0 && (
+                        <div className="tabular-nums absolute bottom-1.5 left-1.5 rounded bg-emerald-700 px-2 py-0.5 text-xs font-black text-white shadow">
+                          ×{inCart}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-1 flex-col justify-between p-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-slate-500">
+                          <span className="truncate">{p.group}</span>
+                          {p.productCode && (
+                            <span className="shrink-0 font-mono text-slate-700">
+                              #{p.productCode}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 line-clamp-2 text-sm font-black leading-snug text-slate-900">
+                          {p.variant || p.name}
+                        </div>
+                        <div className="mt-1">
+                          <CountryTag
+                            countryCode={p.countryCode}
+                            countryName={p.countryName}
+                            size="xs"
+                          />
+                        </div>
+                      </div>
+                      <div className="mt-2 flex items-baseline justify-between border-t border-slate-100 pt-1.5">
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {p.jan ? `…${p.jan.slice(-4)}` : p.company}
+                        </span>
+                        <span className="tabular-nums text-lg font-black text-slate-900">
+                          ¥{p.price.toLocaleString()}
+                        </span>
                       </div>
                     </div>
-                    <div className="mt-2 flex items-baseline justify-between border-t border-slate-100 pt-1.5">
-                      <span className="font-mono text-[10px] text-slate-400">
-                        {p.jan ? `…${p.jan.slice(-4)}` : p.company}
-                      </span>
-                      <span className="tabular-nums text-base font-black text-slate-900">
-                        ¥{p.price.toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                </button>
+                  </button>
+
+                  {/* Pin toggle corner button */}
+                  <button
+                    type="button"
+                    onClick={() => store.togglePinProduct(p.id)}
+                    title={p.pinned ? '上部固定を解除' : '上部に固定する'}
+                    className={`absolute left-1.5 top-1.5 rounded p-1 transition ${
+                      p.pinned
+                        ? 'bg-amber-500 text-white shadow'
+                        : 'bg-white/80 text-slate-400 opacity-0 hover:text-amber-600 group-hover:opacity-100'
+                    }`}
+                  >
+                    <Pin className="h-3 w-3" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -741,16 +813,16 @@ export function RegisterView({
           )}
         </section>
 
-        {/* RIGHT PANE: Digital POS Display + Receipt Table + Cashier Controls */}
-        <section className="flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm lg:col-span-5 lg:sticky lg:top-[60px] lg:max-h-[calc(100vh-76px)]">
-          {/* Digital POS Total Display Monitor */}
+        {/* RIGHT PANE: Digital POS Display + Step Switcher (Cart vs Payment) */}
+        <section className="flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm lg:sticky lg:top-[60px] lg:col-span-5 lg:max-h-[calc(100vh-76px)]">
+          {/* Always-Visible Digital POS Total Display Monitor */}
           <div className="bg-slate-900 px-4 py-3 text-white">
             <div className="flex items-center justify-between text-xs font-bold text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <ShoppingBag className="h-3.5 w-3.5 text-emerald-400" />
                 お会計明細（税込）
               </span>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <span className="tabular-nums text-slate-200">点数: {store.totalCount}点</span>
                 {store.cart.length > 0 && (
                   <button
@@ -758,7 +830,7 @@ export function RegisterView({
                     onClick={() => {
                       store.clearCart();
                       setReceivedInput('');
-                      setReceivedHistory([]);
+                      setTenderLog([]);
                     }}
                     className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-300 hover:bg-red-600 hover:text-white"
                   >
@@ -774,316 +846,491 @@ export function RegisterView({
                 ¥{store.totalAmount.toLocaleString()}
               </span>
             </div>
-          </div>
 
-          {/* Receipt-style Line Items Table */}
-          <div className="flex-1 overflow-y-auto border-b border-slate-200 min-h-[110px]">
-            {store.cart.length === 0 ? (
-              <div className="flex h-full min-h-[110px] flex-col items-center justify-center p-4 text-center text-slate-400">
-                <ScanBarcode className="h-8 w-8 text-slate-300" />
-                <p className="mt-2 text-sm font-bold text-slate-500">
-                  スキャン待機中（カートは空です）
-                </p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  商品をスキャンまたは左の一覧から選択してください
-                </p>
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500">
-                  <tr>
-                    <th className="px-3 py-2 font-bold">商品名・種類</th>
-                    <th className="px-2 py-2 text-center font-bold">数量</th>
-                    <th className="px-3 py-2 text-right font-bold">小計</th>
-                    <th className="w-8 px-1 py-2" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {store.cart.map((item) => {
-                    const prod = store.products.find((p) => p.id === item.productId);
-                    const maxStock = prod?.stock ?? item.quantity;
-                    const atLimit = item.quantity >= maxStock;
-                    return (
-                      <tr key={item.productId} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5">
-                          <div className="font-bold text-slate-900">{item.name}</div>
-                          <div className="tabular-nums text-[11px] text-slate-500">
-                            {item.group} ・ @¥{item.price.toLocaleString()}（在庫{maxStock}）
-                          </div>
-                        </td>
-                        <td className="px-2 py-2.5">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => store.updateCartQty(item.productId, -1)}
-                              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                              aria-label="減らす"
-                            >
-                              <Minus className="h-3.5 w-3.5" />
-                            </button>
-                            <span className="tabular-nums w-6 text-center text-sm font-black text-slate-900">
-                              {item.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={atLimit}
-                              onClick={() => store.updateCartQty(item.productId, 1)}
-                              className={`flex h-7 w-7 items-center justify-center rounded-md border ${
-                                atLimit
-                                  ? 'border-slate-200 bg-slate-100 text-slate-300'
-                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                              }`}
-                              aria-label="増やす"
-                              title={atLimit ? '在庫上限です' : '1つ増やす'}
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                        <td className="tabular-nums px-3 py-2.5 text-right text-sm font-black text-slate-900">
-                          ¥{(item.price * item.quantity).toLocaleString()}
-                        </td>
-                        <td className="px-1 py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => store.removeFromCart(item.productId)}
-                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            aria-label="削除"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-
-          {/* Cash Payment & Change Panel */}
-          <div className="bg-slate-50 p-3.5">
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-lg border border-slate-300 bg-white px-3 py-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-slate-500">お預かり</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowNumpad((v) => !v)}
-                    className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 hover:underline"
-                  >
-                    <Keyboard className="h-3 w-3" />
-                    {showNumpad ? '閉じる' : 'テンキー'}
-                  </button>
-                </div>
-                <div className="mt-0.5 flex items-center">
-                  <span className="mr-1 text-base font-bold text-slate-400">¥</span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    value={receivedInput}
-                    onChange={(e) => {
-                      setCheckoutError(null);
-                      setReceivedInput(e.target.value.replace(/[^\d]/g, ''));
-                    }}
-                    placeholder="0"
-                    className="tabular-nums w-full bg-transparent text-2xl font-black text-slate-900 outline-none"
-                  />
-                </div>
-              </div>
-
-              <div
-                className={`rounded-lg border px-3 py-2 ${
-                  store.cart.length === 0
-                    ? 'border-slate-300 bg-slate-100'
-                    : changeAmount >= 0
-                    ? 'border-emerald-500 bg-emerald-50'
-                    : 'border-red-300 bg-red-50'
+            {/* Item 7: Step Switcher Tabs */}
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-lg bg-slate-800 p-1 text-xs font-black">
+              <button
+                type="button"
+                onClick={() => setRegisterStep('items')}
+                className={`rounded-md py-1.5 transition ${
+                  registerStep === 'items'
+                    ? 'bg-white text-slate-900'
+                    : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <div className="text-[11px] font-bold text-slate-600">
-                  {store.cart.length > 0 && changeAmount < 0 ? '不足金額' : 'お釣り'}
-                </div>
-                <div
-                  className={`tabular-nums mt-0.5 text-2xl font-black ${
-                    store.cart.length === 0
-                      ? 'text-slate-400'
-                      : changeAmount >= 0
-                      ? 'text-emerald-700'
-                      : 'text-red-600'
-                  }`}
-                >
-                  {store.cart.length === 0
-                    ? '¥0'
-                    : changeAmount >= 0
-                    ? `¥${changeAmount.toLocaleString()}`
-                    : `-¥${Math.abs(changeAmount).toLocaleString()}`}
-                </div>
-              </div>
+                1. 商品明細（{store.totalCount}点）
+              </button>
+              <button
+                type="button"
+                disabled={store.cart.length === 0}
+                onClick={() => setRegisterStep('payment')}
+                className={`rounded-md py-1.5 transition disabled:opacity-40 ${
+                  registerStep === 'payment'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-emerald-300 hover:text-white'
+                }`}
+              >
+                2. お支払い・お釣り
+              </button>
             </div>
+          </div>
 
-            {/* 1) One-Tap Smart Payment Suggestions (sets exact received amount) */}
-            {smartCashSuggestions.length > 0 && (
-              <div className="mt-2.5">
-                <div className="mb-1 text-[10px] font-bold tracking-wide text-slate-500">
-                  ワンタップ入力（金額をそのままセット）
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
-                  {smartCashSuggestions.map((s) => {
-                    const isSelected = receivedAmount === s.amount;
-                    return (
+          {/* STEP 1: RECEIPT LINE ITEMS */}
+          {registerStep === 'items' && (
+            <>
+              <div className="min-h-[180px] flex-1 overflow-y-auto border-b border-slate-200">
+                {store.cart.length === 0 ? (
+                  <div className="flex h-full min-h-[180px] flex-col items-center justify-center p-4 text-center text-slate-400">
+                    <ScanBarcode className="h-9 w-9 text-slate-300" />
+                    <p className="mt-2 text-sm font-bold text-slate-500">
+                      スキャン待機中（カートは空です）
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      バーコード読取、または左の一覧から商品を選んでください
+                    </p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 font-bold">商品名・種類</th>
+                        <th className="px-2 py-2 text-center font-bold">数量</th>
+                        <th className="px-3 py-2 text-right font-bold">小計</th>
+                        <th className="w-8 px-1 py-2" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {store.cart.map((item) => {
+                        const prod = store.products.find((p) => p.id === item.productId);
+                        const maxStock = prod?.stock ?? item.quantity;
+                        const atLimit = item.quantity >= maxStock;
+                        return (
+                          <tr key={item.productId} className="hover:bg-slate-50">
+                            <td className="px-3 py-2.5">
+                              <div className="text-sm font-bold text-slate-900">{item.name}</div>
+                              <div className="tabular-nums text-[11px] text-slate-500">
+                                {item.group} ・ @¥{item.price.toLocaleString()}（在庫{maxStock}）
+                              </div>
+                            </td>
+                            <td className="px-2 py-2.5">
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => store.updateCartQty(item.productId, -1)}
+                                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                  aria-label="減らす"
+                                >
+                                  <Minus className="h-4 w-4" />
+                                </button>
+                                <span className="tabular-nums w-6 text-center text-base font-black text-slate-900">
+                                  {item.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={atLimit}
+                                  onClick={() => store.updateCartQty(item.productId, 1)}
+                                  className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
+                                    atLimit
+                                      ? 'border-slate-200 bg-slate-100 text-slate-300'
+                                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                  aria-label="増やす"
+                                  title={atLimit ? '在庫上限です' : '1つ増やす'}
+                                >
+                                  <Plus className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="tabular-nums px-3 py-2.5 text-right text-sm font-black text-slate-900">
+                              ¥{(item.price * item.quantity).toLocaleString()}
+                            </td>
+                            <td className="px-1 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => store.removeFromCart(item.productId)}
+                                className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                aria-label="削除"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              {/* Sticky Footer Action to proceed to Payment (Always visible!) */}
+              <div className="bg-slate-50 p-3.5">
+                <button
+                  type="button"
+                  disabled={store.cart.length === 0}
+                  onClick={() => {
+                    unlockAudio();
+                    setRegisterStep('payment');
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 py-4 text-base font-black text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:bg-slate-300 disabled:text-slate-500"
+                >
+                  {store.cart.length === 0 ? (
+                    '商品をカートに追加してください'
+                  ) : (
+                    <>
+                      お支払いへ進む（合計 ¥{store.totalAmount.toLocaleString()}）
+                      <ArrowRight className="h-5 w-5" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* STEP 2: FOCUSED CASH PAYMENT & CHANGE PANEL (Item 8) */}
+          {registerStep === 'payment' && (
+            <div className="flex flex-1 flex-col justify-between overflow-y-auto bg-slate-50 p-3.5">
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setRegisterStep('items')}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  商品追加・明細に戻る
+                </button>
+
+                {/* Received & Change / Shortage Big Boxes */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl border-2 border-slate-300 bg-white px-3 py-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-black text-slate-500">お預かり金額</span>
                       <button
-                        key={s.amount}
                         type="button"
-                        onClick={() => setSuggestedAmount(s.amount)}
-                        className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-2 transition active:scale-[0.97] ${
-                          s.isExact
-                            ? isSelected
-                              ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                              : 'border-emerald-600 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
-                            : isSelected
-                            ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
-                            : 'border-slate-300 bg-white text-slate-900 hover:border-slate-900 hover:bg-slate-50'
-                        }`}
+                        onClick={() => setShowNumpad((v) => !v)}
+                        className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 hover:underline"
                       >
-                        <span className="tabular-nums text-xs font-black leading-tight">
-                          {s.label}
-                        </span>
-                        {s.sub && (
-                          <span
-                            className={`tabular-nums mt-0.5 text-[10px] font-bold leading-none ${
-                              isSelected
-                                ? 'text-emerald-200'
-                                : s.isExact
-                                ? 'text-emerald-700'
-                                : 'text-slate-500'
-                            }`}
-                          >
-                            {s.sub}
-                          </span>
-                        )}
+                        <Keyboard className="h-3 w-3" />
+                        {showNumpad ? '閉じる' : 'テンキー'}
                       </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                    </div>
+                    <div className="mt-0.5 flex items-center">
+                      <span className="mr-1 text-base font-bold text-slate-400">¥</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        value={receivedInput}
+                        onChange={(e) => {
+                          setCheckoutError(null);
+                          setReceivedInput(e.target.value.replace(/[^\d]/g, ''));
+                        }}
+                        placeholder="0"
+                        className="tabular-nums w-full bg-transparent text-3xl font-black text-slate-900 outline-none"
+                      />
+                    </div>
+                  </div>
 
-            {/* 2) Intuitive Bill & Coin Addition Pad (add actual cash received) */}
-            <div className="mt-2.5 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold tracking-wide text-slate-500">
-                  受け取ったお金を足す（＋加算）
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={receivedHistory.length === 0}
-                    onClick={undoReceived}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                    1つ戻す
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!receivedInput}
-                    onClick={clearReceived}
-                    className="rounded-md border border-slate-300 bg-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-300 disabled:opacity-35"
-                  >
-                    クリア
-                  </button>
-                </div>
-              </div>
-
-              {/* Paper Bills Row */}
-              <div className="grid grid-cols-3 gap-1.5">
-                {[1000, 5000, 10000].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => addBill(v)}
-                    className="tabular-nums rounded-lg border-2 border-slate-700 bg-slate-800 py-2.5 text-sm font-black text-white shadow-2xs transition hover:bg-slate-700 active:scale-[0.97]"
-                  >
-                    +¥{v.toLocaleString()}
-                  </button>
-                ))}
-              </div>
-
-              {/* Coins Row (ordered 500 -> 1, responsive 3x2 on mobile, 6x1 on wider screens) */}
-              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-                {[500, 100, 50, 10, 5, 1].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => addBill(v)}
-                    className={`tabular-nums rounded-lg border py-2.5 text-xs font-black transition active:scale-[0.97] ${
-                      v >= 100
-                        ? 'border-slate-400 bg-white text-slate-900 hover:border-slate-900 hover:bg-slate-50'
-                        : 'border-slate-300 bg-slate-100 text-slate-800 hover:border-slate-700 hover:bg-white'
+                  <div
+                    className={`rounded-xl border-2 px-3 py-2.5 ${
+                      changeAmount >= 0
+                        ? 'border-emerald-600 bg-emerald-50'
+                        : 'border-red-400 bg-red-50'
                     }`}
                   >
-                    +¥{v}
-                  </button>
-                ))}
+                    <div
+                      className={`text-[11px] font-black ${
+                        changeAmount >= 0 ? 'text-emerald-800' : 'text-red-700'
+                      }`}
+                    >
+                      {changeAmount < 0 ? '不足金額（あと）' : 'お釣り'}
+                    </div>
+                    <div
+                      className={`tabular-nums mt-0.5 text-3xl font-black ${
+                        changeAmount >= 0 ? 'text-emerald-700' : 'text-red-600'
+                      }`}
+                    >
+                      {changeAmount >= 0
+                        ? `¥${changeAmount.toLocaleString()}`
+                        : `¥${Math.abs(changeAmount).toLocaleString()}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Item 8: Denomination Input History Trail */}
+                {tenderLog.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]">
+                    <span className="font-bold text-slate-400">入力履歴:</span>
+                    {tenderLog.slice(-6).map((step, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold text-slate-800"
+                      >
+                        {step.chipLabel}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* 1) One-Tap Exact / Candidate Amount Set */}
+                {smartCashSuggestions.length > 0 && (
+                  <div className="rounded-xl border border-emerald-200 bg-white p-2.5">
+                    <div className="mb-1.5 text-[11px] font-black text-emerald-900">
+                      金額をそのままセット（ワンタップ）
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                      {smartCashSuggestions.map((s) => {
+                        const isSelected = receivedAmount === s.amount;
+                        return (
+                          <button
+                            key={s.amount}
+                            type="button"
+                            onClick={() => setSuggestedAmount(s.amount, s.isExact ? 'ちょうど' : undefined)}
+                            className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border-2 px-1.5 py-2 transition active:scale-[0.97] ${
+                              s.isExact
+                                ? isSelected
+                                  ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
+                                  : 'border-emerald-600 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
+                                : isSelected
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-300 bg-slate-50 text-slate-900 hover:border-slate-900'
+                            }`}
+                          >
+                            <span className="tabular-nums text-xs font-black leading-tight">
+                              {s.label}
+                            </span>
+                            {s.sub && (
+                              <span
+                                className={`tabular-nums mt-0.5 text-[10px] font-bold leading-none ${
+                                  isSelected
+                                    ? 'text-emerald-200'
+                                    : s.isExact
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {s.sub}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 2) Distinct Bills Row & Coins Row (+Add) */}
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black text-slate-700">
+                      受け取ったお金を足す（＋加算）
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={tenderLog.length === 0}
+                        onClick={undoReceived}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        1つ戻す
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!receivedInput}
+                        onClick={clearReceived}
+                        className="rounded-md border border-slate-300 bg-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-300 disabled:opacity-35"
+                      >
+                        クリア
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Paper Bills (Rectangle Blue/Indigo/Slate Styling) */}
+                  <div>
+                    <div className="mb-1 flex items-center gap-1 text-[10px] font-bold text-slate-500">
+                      <Banknote className="h-3 w-3 text-sky-700" />
+                      お札（＋加算）
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { v: 1000, cls: 'border-sky-800 bg-sky-900 hover:bg-sky-800' },
+                        { v: 5000, cls: 'border-indigo-800 bg-indigo-900 hover:bg-indigo-800' },
+                        { v: 10000, cls: 'border-slate-800 bg-slate-900 hover:bg-slate-800' },
+                      ].map(({ v, cls }) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => addDenomination(v)}
+                          className={`tabular-nums min-h-[44px] rounded-lg border-2 py-2 text-sm font-black text-white shadow-2xs transition active:scale-[0.97] ${cls}`}
+                        >
+                          +¥{v.toLocaleString()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Coins (Rounded Coin-Color Styling) */}
+                  <div>
+                    <div className="mb-1 flex items-center gap-1 text-[10px] font-bold text-slate-500">
+                      <Coins className="h-3 w-3 text-amber-600" />
+                      硬貨（＋加算）
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                      {[
+                        { v: 500, cls: 'border-amber-500 bg-amber-50 text-amber-950 hover:bg-amber-100' },
+                        { v: 100, cls: 'border-slate-400 bg-slate-50 text-slate-900 hover:bg-slate-100' },
+                        { v: 50, cls: 'border-slate-400 bg-white text-slate-900 hover:bg-slate-50' },
+                        { v: 10, cls: 'border-orange-400 bg-orange-50 text-orange-950 hover:bg-orange-100' },
+                        { v: 5, cls: 'border-yellow-500 bg-yellow-50 text-yellow-950 hover:bg-yellow-100' },
+                        { v: 1, cls: 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-white' },
+                      ].map(({ v, cls }) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => addDenomination(v)}
+                          className={`tabular-nums min-h-[44px] rounded-full border-2 py-2 text-xs font-black transition active:scale-[0.97] ${cls}`}
+                        >
+                          +¥{v}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Touch Numpad */}
+                {showNumpad && (
+                  <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-slate-300 bg-slate-200 p-1.5">
+                    {['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', '00', 'BS'].map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => handleNumpad(k)}
+                        className="flex h-11 items-center justify-center rounded-md bg-white text-base font-black text-slate-900 shadow-2xs active:bg-slate-100"
+                      >
+                        {k === 'BS' ? <Delete className="h-4 w-4" /> : k}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {checkoutError && (
+                  <p className="text-xs font-bold text-red-600">{checkoutError}</p>
+                )}
               </div>
+
+              <button
+                type="button"
+                disabled={!canCheckout}
+                onClick={handleCompleteCheckout}
+                className="mt-3 w-full rounded-xl bg-emerald-700 py-4 text-base font-black text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:bg-slate-300 disabled:text-slate-500"
+              >
+                {receivedAmount < store.totalAmount
+                  ? `あと ¥${(store.totalAmount - receivedAmount).toLocaleString()} 不足しています`
+                  : changeAmount === 0
+                  ? '会計を確定する（ちょうど・お釣りなし）'
+                  : `会計を確定する（お釣り ¥${changeAmount.toLocaleString()}）`}
+              </button>
             </div>
-
-            {/* Touch Numpad */}
-            {showNumpad && (
-              <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg border border-slate-300 bg-slate-200 p-1.5">
-                {['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', '00', 'BS'].map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => handleNumpad(k)}
-                    className="flex h-10 items-center justify-center rounded-md bg-white text-sm font-black text-slate-900 shadow-2xs active:bg-slate-100"
-                  >
-                    {k === 'BS' ? <Delete className="h-4 w-4" /> : k}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {checkoutError && (
-              <p className="mt-2 text-xs font-bold text-red-600">{checkoutError}</p>
-            )}
-
-            <button
-              type="button"
-              disabled={!canCheckout}
-              onClick={handleCompleteCheckout}
-              className="mt-3 w-full rounded-xl bg-emerald-700 py-3.5 text-base font-black text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none"
-            >
-              {store.cart.length === 0
-                ? '商品をカートに追加してください'
-                : receivedAmount < store.totalAmount
-                ? `あと ¥${(store.totalAmount - receivedAmount).toLocaleString()} 不足しています`
-                : `会計を確定する（お釣り ¥${changeAmount.toLocaleString()}）`}
-            </button>
-          </div>
+          )}
         </section>
       </main>
 
-      {/* Receipt-style Checkout Complete Modal */}
+      {/* Mobile / Portrait Tablet Sticky Bottom Checkout Bar */}
+      {registerStep === 'items' && (
+        <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-3 border-t border-slate-800 bg-slate-900 px-4 py-3 text-white shadow-2xl lg:hidden">
+          <div>
+            <div className="text-[11px] font-bold text-slate-400">
+              合計（{store.totalCount}点）
+            </div>
+            <div className="tabular-nums text-2xl font-black text-emerald-400">
+              ¥{store.totalAmount.toLocaleString()}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={store.cart.length === 0}
+            onClick={() => {
+              unlockAudio();
+              setRegisterStep('payment');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-black text-white hover:bg-emerald-500 disabled:opacity-40"
+          >
+            お支払いへ
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Item 9: Change Handoff Protection Modal */}
       {store.lastCompletedSale && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
-          <div className="animate-pop-in w-full max-w-md overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs">
+          <div className="animate-pop-in w-full max-w-md overflow-hidden rounded-2xl border-2 border-emerald-600 bg-white shadow-2xl">
             <div className="bg-emerald-700 px-5 py-4 text-center text-white">
               <div className="flex items-center justify-center gap-2">
                 <CheckCircle2 className="h-6 w-6" />
-                <h2 className="text-xl font-black">会計完了</h2>
+                <h2 className="text-xl font-black">会計完了・お釣りをお渡しください</h2>
               </div>
               <div className="mt-0.5 font-mono text-xs text-emerald-100">
-                伝票番号: {store.lastCompletedSale.receiptNo}
+                伝票番号: {store.lastCompletedSale.receiptNo} ／ 担当:{' '}
+                {store.lastCompletedSale.operatorName || store.settings.currentOperator}
               </div>
             </div>
 
             <div className="p-5">
-              <div className="max-h-36 space-y-1 overflow-y-auto border-b border-dashed border-slate-300 pb-3 text-xs">
+              {/* Biggest Change Display in the Entire Screen */}
+              <div className="rounded-2xl border-2 border-emerald-600 bg-emerald-50 px-4 py-5 text-center">
+                <div className="text-xs font-black tracking-wider text-emerald-800">
+                  お釣り（お客さまへお渡し）
+                </div>
+                {store.lastCompletedSale.changeAmount === 0 ? (
+                  <div className="mt-1 text-4xl font-black text-emerald-700">
+                    ちょうどです
+                    <span className="mt-1 block text-sm font-bold text-emerald-800">
+                      （お釣り ¥0）
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="tabular-nums mt-1 text-6xl font-black tracking-tight text-emerald-700">
+                      ¥{store.lastCompletedSale.changeAmount.toLocaleString()}
+                    </div>
+                    {changeBreakdown.length > 0 && (
+                      <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+                        {changeBreakdown.map((b) => (
+                          <span
+                            key={b.label}
+                            className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-black text-emerald-950"
+                          >
+                            {b.label} × {b.count}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2 text-center text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 py-2">
+                  <div className="text-slate-500">合計金額</div>
+                  <div className="tabular-nums text-base font-black text-slate-900">
+                    ¥{store.lastCompletedSale.totalAmount.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 py-2">
+                  <div className="text-slate-500">お預かり</div>
+                  <div className="tabular-nums text-base font-black text-slate-900">
+                    ¥{store.lastCompletedSale.receivedAmount.toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-3 max-h-28 space-y-1 overflow-y-auto border-y border-dashed border-slate-300 py-2 text-xs">
                 {store.lastCompletedSale.items.map((i, idx) => (
-                  <div key={`${i.productId}-${idx}`} className="flex justify-between text-slate-700">
+                  <div
+                    key={`${i.productId}-${idx}`}
+                    className="flex justify-between text-slate-700"
+                  >
                     <span className="truncate pr-2 font-medium">
                       {i.name} ×{i.quantity}
                     </span>
@@ -1094,56 +1341,41 @@ export function RegisterView({
                 ))}
               </div>
 
-              <div className="mt-3 space-y-2 text-sm">
-                <div className="flex justify-between text-slate-600">
-                  <span>合計金額</span>
-                  <span className="tabular-nums font-bold text-slate-900">
-                    ¥{store.lastCompletedSale.totalAmount.toLocaleString()}
-                  </span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>お預かり</span>
-                  <span className="tabular-nums font-bold text-slate-900">
-                    ¥{store.lastCompletedSale.receivedAmount.toLocaleString()}
-                  </span>
-                </div>
-                <div className="flex items-baseline justify-between rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3">
-                  <span className="text-sm font-black text-emerald-900">お釣り</span>
-                  <span className="tabular-nums text-4xl font-black text-emerald-700">
-                    ¥{store.lastCompletedSale.changeAmount.toLocaleString()}
-                  </span>
-                </div>
-              </div>
-
-              <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-700">
-                {store.lastCompletedSale.impactMessage}
+              <p className="mt-2.5 text-center text-[11px] font-bold text-slate-500">
+                お釣り渡し間違い防止のため、下のボタンを押すまで次のバーコード読取を停止しています
               </p>
 
               <button
                 type="button"
                 onClick={() => store.dismissCompletedSale()}
-                className="mt-4 w-full rounded-xl bg-slate-900 py-3.5 text-base font-black text-white hover:bg-slate-800"
+                className="mt-3 w-full rounded-xl bg-slate-900 py-4 text-base font-black text-white shadow hover:bg-slate-800"
               >
-                次のお客さまへ（閉じる）
+                お釣り渡し完了・次のお客さまへ
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Pairing Modal */}
+      {/* Persistent Host Pairing Modal */}
       <PairingModal
         open={pairingOpen}
         onClose={() => setPairingOpen(false)}
         roomCode={store.roomCode}
-        hostEnabled={hostEnabled}
-        hostStatus={hostStatus}
-        hostError={hostError}
-        devices={devices}
-        onToggleHost={setHostEnabled}
+        channelId={store.session?.channelId}
+        hostEnabled={hostSync.enabled}
+        hostStatus={hostSync.status}
+        hostError={hostSync.error}
+        devices={hostSync.devices}
+        pendingApprovals={hostSync.pendingApprovals}
+        isAdminAuthorized={store.isAdminAuthorized}
+        onToggleHost={hostSync.setEnabled}
         onRegenerateRoom={async () => {
           await store.regenerateRoomCode();
         }}
+        onApproveRegister={hostSync.approveRegister}
+        onRejectRegister={hostSync.rejectRegister}
+        onKickDevice={hostSync.kickDevice}
       />
     </div>
   );

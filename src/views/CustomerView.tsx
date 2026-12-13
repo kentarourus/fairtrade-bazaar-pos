@@ -5,12 +5,15 @@ import {
   Globe2,
   HeartHandshake,
   Home,
+  KeyRound,
   Maximize2,
   Minimize2,
   Monitor,
   QrCode,
+  RefreshCw,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type { CustomerDisplayState } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
@@ -25,18 +28,29 @@ import {
 interface CustomerViewProps {
   initialRoomCode?: string;
   authHash?: string;
+  relaySecret?: string;
+  channelId?: string;
   localPreviewState: CustomerDisplayState;
+  requirePasswordToExit?: boolean;
+  onVerifyExitPassword?: (password: string) => Promise<boolean>;
   onGoHome: () => void;
+  onKicked?: () => void;
 }
 
 export function CustomerView({
   initialRoomCode = '',
   authHash,
+  relaySecret,
+  channelId,
   localPreviewState,
+  requirePasswordToExit = false,
+  onVerifyExitPassword,
   onGoHome,
+  onKicked,
 }: CustomerViewProps) {
   const [roomInput, setRoomInput] = useState(normalizeRoomCode(initialRoomCode));
   const [activeRoom, setActiveRoom] = useState(normalizeRoomCode(initialRoomCode));
+  const [activeChannelId, setActiveChannelId] = useState<string | undefined>(channelId);
   const [previewMode, setPreviewMode] = useState(false);
   const [qrPairMode, setQrPairMode] = useState(false);
 
@@ -46,7 +60,13 @@ export function CustomerView({
   const [slideIndex, setSlideIndex] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Item 2: Password guard so customers cannot exit customer display into admin screens
+  const [exitModalOpen, setExitModalOpen] = useState(false);
+  const [exitPass, setExitPass] = useState('');
+  const [exitError, setExitError] = useState<string | null>(null);
+
   const clientRef = useRef<PosSyncClient | null>(null);
+  const receiptScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -74,14 +94,20 @@ export function CustomerView({
         onAuthFailed: (reason) => {
           setStatus('error');
           setStatusError(
-            reason || 'パスワード認証に失敗しました。メニューから「ロック / 切替」で再同期してください。'
+            reason ||
+              'パスワード認証に失敗しました。メニューから「ロック / 切替」で再同期してください。'
           );
+        },
+        onKicked: (reason) => {
+          setStatus('error');
+          setStatusError(reason);
+          onKicked?.();
         },
         onCustomerState: (st) => {
           setRemoteState(st);
         },
       },
-      { authHash }
+      { authHash, relaySecret, channelId: activeChannelId }
     );
 
     clientRef.current = client;
@@ -91,7 +117,7 @@ export function CustomerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom, authHash, previewMode]);
+  }, [activeRoom, authHash, relaySecret, activeChannelId, previewMode, onKicked]);
 
   const rawState = previewMode ? localPreviewState : remoteState;
 
@@ -141,6 +167,13 @@ export function CustomerView({
     };
   })();
 
+  // Item 12: Auto-scroll receipt list to the latest scanned item whenever cart updates
+  useEffect(() => {
+    if (receiptScrollRef.current) {
+      receiptScrollRef.current.scrollTop = receiptScrollRef.current.scrollHeight;
+    }
+  }, [displayState?.cart.length, displayState?.totalCount]);
+
   const showcaseList = displayState?.showcaseProducts ?? [];
 
   useEffect(() => {
@@ -163,12 +196,38 @@ export function CustomerView({
     }
   };
 
+  const handleRequestHome = () => {
+    if (!requirePasswordToExit) {
+      onGoHome();
+      return;
+    }
+    setExitPass('');
+    setExitError(null);
+    setExitModalOpen(true);
+  };
+
+  const handleVerifyExit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onVerifyExitPassword) {
+      onGoHome();
+      return;
+    }
+    const ok = await onVerifyExitPassword(exitPass);
+    if (!ok) {
+      setExitError('パスワードが一致しません。');
+      return;
+    }
+    setExitModalOpen(false);
+    onGoHome();
+  };
+
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parsePairingInput(roomInput);
     if (parsed?.room) {
       setPreviewMode(false);
       setActiveRoom(parsed.room);
+      if (parsed.channelId) setActiveChannelId(parsed.channelId);
       setRoomInput(parsed.room);
       setQrPairMode(false);
     }
@@ -182,7 +241,7 @@ export function CustomerView({
           <div className="flex items-center justify-between">
             <button
               type="button"
-              onClick={onGoHome}
+              onClick={handleRequestHome}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
             >
               <Home className="h-3.5 w-3.5" />
@@ -212,6 +271,7 @@ export function CustomerView({
                   const parsed = parsePairingInput(raw);
                   if (parsed?.room) {
                     setActiveRoom(parsed.room);
+                    if (parsed.channelId) setActiveChannelId(parsed.channelId);
                     setRoomInput(parsed.room);
                     setQrPairMode(false);
                   }
@@ -305,7 +365,7 @@ export function CustomerView({
           </button>
           <button
             type="button"
-            onClick={onGoHome}
+            onClick={handleRequestHome}
             className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white"
           >
             メニューへ戻る
@@ -333,8 +393,10 @@ export function CustomerView({
         }
       : null);
 
+  const isConnectionLost = !previewMode && status !== 'connected';
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-100 text-slate-900">
+    <div className="relative flex min-h-screen flex-col bg-slate-100 text-slate-900">
       {/* Crisp Store Display Header */}
       <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3 text-white">
         <div className="flex items-center gap-3">
@@ -385,14 +447,30 @@ export function CustomerView({
           </button>
           <button
             type="button"
-            onClick={onGoHome}
+            onClick={handleRequestHome}
             className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
-            title="メニューへ戻る"
+            title={requirePasswordToExit ? '担当者メニュー（パスワード保護）' : 'メニューへ戻る'}
           >
             <Home className="h-4 w-4" />
           </button>
         </div>
       </header>
+
+      {/* Item 12: Prominent Reconnecting Overlay so stale totals are never shown as live */}
+      {isConnectionLost && (
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-slate-950/80 p-6 text-center text-white backdrop-blur-sm">
+          <RefreshCw className="h-12 w-12 animate-spin text-emerald-400" />
+          <h2 className="mt-4 text-2xl font-black">レジと再接続しています...</h2>
+          <p className="mt-2 max-w-md text-sm text-slate-300">
+            通信が一時的に途切れています。正確な合計金額を表示するため、接続が復帰するまでお待ちください。
+          </p>
+          {statusError && (
+            <p className="mt-3 rounded-lg bg-amber-500/20 px-4 py-2 text-xs text-amber-200">
+              {statusError}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* PHASE 1: IDLE / WELCOME & PRODUCT STORY SHOWCASE */}
       {displayState.phase === 'idle' && (
@@ -495,44 +573,61 @@ export function CustomerView({
         </main>
       )}
 
-      {/* PHASE 2: ACTIVE CHECKOUT (CLEAR POS RECEIPT + PRODUCT STORY) */}
+      {/* PHASE 2: ACTIVE CHECKOUT (AUTO-SCROLL FULL RECEIPT + LATEST SCANNED SPOTLIGHT) */}
       {displayState.phase === 'scanning' && (
         <main className="mx-auto grid w-full max-w-7xl flex-1 gap-4 p-4 sm:p-5 lg:grid-cols-12">
           {/* Left: High-Contrast Receipt & Total Monitor */}
           <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm lg:col-span-6">
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
-              <h2 className="text-base font-black text-slate-900">お買い上げ明細</h2>
+              <h2 className="text-base font-black text-slate-900">
+                お買い上げ明細（全{displayState.cart.length}品目）
+              </h2>
               <span className="tabular-nums rounded-md bg-slate-900 px-3 py-1 text-sm font-black text-white">
                 計 {displayState.totalCount} 点
               </span>
             </div>
 
-            <div className="flex-1 divide-y divide-slate-200 overflow-y-auto px-5 max-h-[42vh]">
-              {displayState.cart.map((item) => (
-                <div
-                  key={item.productId}
-                  className="flex items-center justify-between gap-3 py-3.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-base font-black text-slate-900 sm:text-lg">
-                      {item.name}
+            <div
+              ref={receiptScrollRef}
+              className="max-h-[44vh] flex-1 divide-y divide-slate-200 overflow-y-auto px-5"
+            >
+              {displayState.cart.map((item) => {
+                const isLatest = spotlight && spotlight.id === item.productId;
+                return (
+                  <div
+                    key={item.productId}
+                    className={`flex items-center justify-between gap-3 py-3.5 transition ${
+                      isLatest ? '-mx-5 bg-emerald-50/80 px-5' : ''
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        {isLatest && (
+                          <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-black text-white">
+                            NEW
+                          </span>
+                        )}
+                        <div className="truncate text-base font-black text-slate-900 sm:text-lg">
+                          {item.name}
+                        </div>
+                      </div>
+                      <div className="mt-1 flex items-center gap-2 text-xs text-slate-600">
+                        <CountryTag
+                          countryCode={item.countryCode}
+                          countryName={item.countryName}
+                          size="xs"
+                        />
+                        <span className="tabular-nums font-semibold">
+                          ¥{item.price.toLocaleString()} × {item.quantity}
+                        </span>
+                      </div>
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-xs text-slate-600">
-                      <CountryTag
-                        countryCode={item.countryCode}
-                        countryName={item.countryName}
-                        size="xs"
-                      />
-                      <span className="tabular-nums font-semibold">
-                        ¥{item.price.toLocaleString()} × {item.quantity}
-                      </span>
+                    <div className="tabular-nums text-2xl font-black text-slate-900">
+                      ¥{(item.price * item.quantity).toLocaleString()}
                     </div>
                   </div>
-                  <div className="tabular-nums text-2xl font-black text-slate-900">
-                    ¥{(item.price * item.quantity).toLocaleString()}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Huge High-Contrast Total Footer */}
@@ -573,7 +668,7 @@ export function CustomerView({
                   )}
                   <div className="absolute left-4 top-4">
                     <span className="rounded-md bg-slate-900/90 px-3 py-1 text-xs font-bold text-emerald-300 shadow">
-                      スキャン中の商品詳細
+                      ただいまスキャンした商品
                     </span>
                   </div>
                 </div>
@@ -587,12 +682,12 @@ export function CustomerView({
                         region={spotlight.region}
                         size="lg"
                       />
-                      <span className="tabular-nums text-2xl font-black text-slate-900">
+                      <span className="tabular-nums text-3xl font-black text-slate-900">
                         ¥{spotlight.price.toLocaleString()}
                       </span>
                     </div>
 
-                    <h3 className="mt-3 text-2xl font-black leading-snug text-slate-900">
+                    <h3 className="mt-3 text-2xl font-black leading-snug text-slate-900 sm:text-3xl">
                       {spotlight.name}
                     </h3>
 
@@ -637,7 +732,6 @@ export function CustomerView({
             </div>
 
             <div className="p-6 sm:p-8">
-              {/* 3-Column Clear Payment Summary */}
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 text-center">
                   <div className="text-xs font-bold text-slate-500">お支払い合計</div>
@@ -654,12 +748,13 @@ export function CustomerView({
                 <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4 text-center">
                   <div className="text-xs font-black text-emerald-800">お釣り</div>
                   <div className="tabular-nums mt-1 text-4xl font-black text-emerald-700 sm:text-5xl">
-                    ¥{displayState.lastCompletedSale.changeAmount.toLocaleString()}
+                    {displayState.lastCompletedSale.changeAmount === 0
+                      ? 'ちょうど'
+                      : `¥${displayState.lastCompletedSale.changeAmount.toLocaleString()}`}
                   </div>
                 </div>
               </div>
 
-              {/* Impact Message Box */}
               <div className="mt-6 rounded-xl border border-slate-300 bg-slate-50 p-6 text-center">
                 <div className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1 text-xs font-bold text-emerald-300">
                   <HeartHandshake className="h-4 w-4" />
@@ -686,6 +781,57 @@ export function CustomerView({
             </div>
           </div>
         </main>
+      )}
+
+      {/* Password Exit Guard Modal for Customer Display */}
+      {exitModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleVerifyExit}
+            className="animate-pop-in w-full max-w-sm rounded-2xl border border-slate-300 bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-black text-slate-900">
+                <KeyRound className="h-4 w-4 text-emerald-700" />
+                担当者確認（お客様画面の終了）
+              </div>
+              <button
+                type="button"
+                onClick={() => setExitModalOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-slate-600">
+              お客様画面から戻るにはパスワードを入力してください。
+            </p>
+            <input
+              type="password"
+              autoFocus
+              value={exitPass}
+              onChange={(e) => setExitPass(e.target.value)}
+              placeholder="パスワードを入力"
+              className="mt-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-900"
+            />
+            {exitError && <p className="mt-1.5 text-xs font-bold text-red-600">{exitError}</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExitModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-black text-white"
+              >
+                ロック画面へ戻る
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

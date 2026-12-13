@@ -3,10 +3,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Home,
+  Plus,
   QrCode,
+  RefreshCw,
   ScanBarcode,
   Send,
   ShoppingCart,
+  Undo2,
   Volume2,
   VolumeX,
   Wifi,
@@ -28,28 +31,49 @@ import { playBeepError, playBeepOk, unlockAudio } from '../utils/sound';
 interface ScannerViewProps {
   initialRoomCode?: string;
   authHash?: string;
+  relaySecret?: string;
+  channelId?: string;
   soundEnabled: boolean;
   onToggleSound: () => void;
   onGoHome: () => void;
-  onSwitchToStandaloneRegister: () => void;
+  onKicked?: () => void;
+  onSwitchToStandaloneRegister?: () => void;
+}
+
+function vibrate(pattern: number | number[]) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // ignore unsupported vibrate
+  }
 }
 
 export function ScannerView({
   initialRoomCode = '',
   authHash,
+  relaySecret,
+  channelId,
   soundEnabled,
   onToggleSound,
   onGoHome,
+  onKicked,
   onSwitchToStandaloneRegister,
 }: ScannerViewProps) {
   const [roomInput, setRoomInput] = useState(normalizeRoomCode(initialRoomCode));
   const [activeRoom, setActiveRoom] = useState(normalizeRoomCode(initialRoomCode));
+  const [activeChannelId, setActiveChannelId] = useState<string | undefined>(channelId);
   const [qrPairMode, setQrPairMode] = useState(false);
 
   const [status, setStatus] = useState<ClientStatus>('disconnected');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [statusError, setStatusError] = useState<string | undefined>(undefined);
+  const [pendingAckCount, setPendingAckCount] = useState<number>(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+
+  // Item 10: Quantity multiplier selector (x1 / x2 / x3 / x5)
+  const [scanQuantity, setScanQuantity] = useState<number>(1);
 
   const [hostSummary, setHostSummary] = useState<{
     bazaarName: string;
@@ -58,13 +82,16 @@ export function ScannerView({
   } | null>(null);
 
   const [lastFeedback, setLastFeedback] = useState<ScanFeedback | null>(null);
+  const [lastAddedItem, setLastAddedItem] = useState<ScanFeedback | null>(null);
   const [history, setHistory] = useState<ScanFeedback[]>([]);
   const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
   const [manualJan, setManualJan] = useState('');
 
   const clientRef = useRef<PosSyncClient | null>(null);
   const soundRef = useRef(soundEnabled);
+  const scanQuantityRef = useRef(scanQuantity);
   soundRef.current = soundEnabled;
+  scanQuantityRef.current = scanQuantity;
 
   useEffect(() => {
     if (!activeRoom) {
@@ -98,8 +125,18 @@ export function ScannerView({
         onAuthFailed: (reason) => {
           setStatus('error');
           setStatusError(
-            reason || 'パスワード認証に失敗しました。メニューから「ロック / 切替」で再同期してください。'
+            reason ||
+              'パスワード認証に失敗しました。メニューから「ロック / 切替」で再同期してください。'
           );
+        },
+        onKicked: (reason) => {
+          setStatus('error');
+          setStatusError(reason);
+          vibrate([120, 60, 120]);
+          onKicked?.();
+        },
+        onScanDeliveryState: (count) => {
+          setPendingAckCount(count);
         },
         onWelcome: (info) => {
           setHostSummary(info);
@@ -115,16 +152,34 @@ export function ScannerView({
           setLastFeedback(fb);
           setHistory((prev) => [fb, ...prev].slice(0, 10));
           if (fb.status === 'added') {
+            setLastAddedItem(fb);
             playBeepOk(soundRef.current);
+            vibrate(40);
             setFlashState('ok');
+            // Reset multiplier back to 1 after multi-qty scan to avoid accidental repeat
+            if (scanQuantityRef.current > 1) setScanQuantity(1);
+          } else if (fb.status === 'undone') {
+            playBeepOk(soundRef.current);
+            vibrate([25, 25, 25]);
+            setFlashState('ok');
+            if (fb.cartQuantity === 0) {
+              setLastAddedItem(null);
+            } else {
+              setLastAddedItem((prev) =>
+                prev && prev.productId === fb.productId
+                  ? { ...prev, cartQuantity: fb.cartQuantity, remainingStock: fb.remainingStock }
+                  : prev
+              );
+            }
           } else {
             playBeepError(soundRef.current);
+            vibrate([90, 50, 90]);
             setFlashState('error');
           }
           window.setTimeout(() => setFlashState('idle'), 500);
         },
       },
-      { authHash }
+      { authHash, relaySecret, channelId: activeChannelId }
     );
 
     clientRef.current = client;
@@ -134,7 +189,7 @@ export function ScannerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom, authHash, reconnectNonce]);
+  }, [activeRoom, authHash, relaySecret, activeChannelId, reconnectNonce, onKicked]);
 
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +197,7 @@ export function ScannerView({
     const parsed = parsePairingInput(roomInput);
     if (parsed?.room) {
       setActiveRoom(parsed.room);
+      if (parsed.channelId) setActiveChannelId(parsed.channelId);
       setRoomInput(parsed.room);
       setQrPairMode(false);
     }
@@ -153,20 +209,38 @@ export function ScannerView({
       playBeepOk(soundRef.current);
       setRoomInput(parsed.room);
       setActiveRoom(parsed.room);
+      if (parsed.channelId) setActiveChannelId(parsed.channelId);
       setQrPairMode(false);
     }
   }, []);
 
-  const handleJanDetected = useCallback((jan: string) => {
+  const handleJanDetected = useCallback((jan: string, overrideQty?: number) => {
     const clean = normalizeJan(jan);
     if (!clean || !clientRef.current) return;
-    const reqId = clientRef.current.sendBarcode(clean);
+    const qty = overrideQty ?? scanQuantityRef.current;
+    const reqId = clientRef.current.sendBarcode(clean, qty);
     if (!reqId) {
       playBeepError(soundRef.current);
+      vibrate([90, 50, 90]);
       setFlashState('error');
       window.setTimeout(() => setFlashState('idle'), 500);
     }
   }, []);
+
+  const handleRepeatLast = () => {
+    if (!lastAddedItem?.jan || !clientRef.current) return;
+    unlockAudio();
+    handleJanDetected(lastAddedItem.jan, 1);
+  };
+
+  const handleUndoLast = () => {
+    if (!lastAddedItem || !clientRef.current) return;
+    unlockAudio();
+    clientRef.current.sendUndoScan({
+      productId: lastAddedItem.productId,
+      jan: lastAddedItem.jan,
+    });
+  };
 
   const handleManualSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,7 +260,7 @@ export function ScannerView({
             type="button"
             onClick={onGoHome}
             className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
-            aria-label="メニューへ戻る"
+            aria-label="メニュー / ロックへ戻る"
           >
             <Home className="h-4 w-4" />
           </button>
@@ -207,7 +281,7 @@ export function ScannerView({
             className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold ${
               status === 'connected'
                 ? 'bg-emerald-600/25 text-emerald-300 ring-1 ring-emerald-500/40'
-                : status === 'connecting'
+                : status === 'connecting' || status === 'reconnecting'
                 ? 'bg-amber-500/20 text-amber-300'
                 : 'bg-red-500/20 text-red-300'
             }`}
@@ -222,7 +296,9 @@ export function ScannerView({
                 ? '接続済(同一PC)'
                 : transport === 'peer'
                 ? '接続済(P2P)'
-                : '接続済(HTTPS)'
+                : '接続済(暗号化)'
+              : status === 'reconnecting'
+              ? '再接続中'
               : status === 'connecting'
               ? '接続中'
               : '未接続'}
@@ -311,16 +387,18 @@ export function ScannerView({
               </>
             )}
 
-            <div className="border-t border-slate-800 pt-3 text-center">
-              <button
-                type="button"
-                onClick={onSwitchToStandaloneRegister}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-400 hover:underline"
-              >
-                <ShoppingCart className="h-3.5 w-3.5" />
-                このスマホを単独レジとして使う
-              </button>
-            </div>
+            {onSwitchToStandaloneRegister && (
+              <div className="border-t border-slate-800 pt-3 text-center">
+                <button
+                  type="button"
+                  onClick={onSwitchToStandaloneRegister}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-400 hover:underline"
+                >
+                  <ShoppingCart className="h-3.5 w-3.5" />
+                  このスマホを単独レジとして使う
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -344,21 +422,53 @@ export function ScannerView({
               </button>
             </div>
 
+            {pendingAckCount > 0 && (
+              <div className="flex items-center gap-2 rounded-xl border border-purple-500/50 bg-purple-950/70 px-3.5 py-2 text-xs font-bold text-purple-200">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                親機レジからの受領確認を待機中（自動再送中: {pendingAckCount}件）
+              </div>
+            )}
+
             {statusError && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-200">
                 {statusError}
               </div>
             )}
 
-            {/* Main JAN Camera Scanner (show clear status card while connecting) */}
-            {status === 'connected' ? (
+            {/* Item 10: Quantity Selector Bar before Scan */}
+            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
+              <span className="text-xs font-bold text-slate-300">次のスキャン数量</span>
+              <div className="flex items-center gap-1.5">
+                {[1, 2, 3, 5].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setScanQuantity(q)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                      scanQuantity === q
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    ×{q}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Main JAN Camera Scanner */}
+            {status === 'connected' || status === 'reconnecting' ? (
               <BarcodeScanner
                 mode="jan"
                 active
                 cooldownMs={1400}
-                onDetected={handleJanDetected}
+                onDetected={(jan) => handleJanDetected(jan)}
                 flashState={flashState}
-                overlayMessage="商品のJANバーコードを横向きにかざしてください"
+                overlayMessage={
+                  scanQuantity > 1
+                    ? `次の商品を「${scanQuantity}個まとめて」追加します`
+                    : '商品のJANバーコードを横向きにかざしてください'
+                }
               />
             ) : (
               <div className="flex aspect-[16/10] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
@@ -376,7 +486,7 @@ export function ScannerView({
                   <p className="mt-1 text-xs leading-relaxed text-slate-400">
                     {status === 'error'
                       ? '4桁コードまたはパスワードが親機と一致しない可能性があります。メニューから再同期してください。'
-                      : '親機側で「連携親機で起動」または「端末連携ON」のレジ画面を開いたままにしてください。'}
+                      : '親機側で「連携親機」が起動しているか確認してください。'}
                   </p>
                 </div>
                 <button
@@ -389,14 +499,58 @@ export function ScannerView({
               </div>
             )}
 
-            {/* High-Contrast Result Banner */}
+            {/* Item 10: Prominent Last Scanned Product Card with "+1 More" & "Undo Last" */}
+            {lastAddedItem && (
+              <div className="rounded-xl border-2 border-emerald-500/70 bg-emerald-950/70 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-emerald-300">最後に読み取った商品</div>
+                    <div className="truncate text-base font-black text-white">
+                      {lastAddedItem.productName}
+                    </div>
+                    <div className="tabular-nums mt-0.5 text-xs font-bold text-emerald-200">
+                      単価 ¥{lastAddedItem.price?.toLocaleString()} ／ カート内{' '}
+                      <span className="text-sm font-black text-white">
+                        {lastAddedItem.cartQuantity ?? 1}個
+                      </span>
+                      {lastAddedItem.remainingStock !== undefined &&
+                        `（残在庫 ${lastAddedItem.remainingStock}）`}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={status !== 'connected'}
+                    onClick={handleRepeatLast}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-3 text-xs font-black text-white hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-40"
+                  >
+                    <Plus className="h-4 w-4" />
+                    同じ商品をもう1個
+                  </button>
+                  <button
+                    type="button"
+                    disabled={status !== 'connected'}
+                    onClick={handleUndoLast}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 py-3 text-xs font-black text-slate-100 hover:bg-red-700 hover:border-red-500 active:scale-[0.98] disabled:opacity-40"
+                  >
+                    <Undo2 className="h-4 w-4" />
+                    直前の読取を取消
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* High-Contrast Distinct Status Result Banner */}
             <div
               key={lastFeedback?.id ?? 'idle'}
-              className={`flex min-h-[68px] items-center gap-3 rounded-xl border px-4 py-3 ${
+              className={`flex min-h-[64px] items-center gap-3 rounded-xl border px-4 py-3 ${
                 !lastFeedback
                   ? 'border-slate-800 bg-slate-900 text-slate-400'
-                  : lastFeedback.status === 'added'
+                  : lastFeedback.status === 'added' || lastFeedback.status === 'undone'
                   ? 'border-emerald-500 bg-emerald-950/90 text-emerald-100'
+                  : lastFeedback.status === 'change_handoff'
+                  ? 'border-sky-500 bg-sky-950/90 text-sky-100'
                   : lastFeedback.status === 'not_found'
                   ? 'border-amber-500 bg-amber-950/90 text-amber-100'
                   : 'border-red-500 bg-red-950/90 text-red-100'
@@ -404,9 +558,10 @@ export function ScannerView({
             >
               {!lastFeedback ? (
                 <ScanBarcode className="h-6 w-6 shrink-0 text-slate-500" />
-              ) : lastFeedback.status === 'added' ? (
+              ) : lastFeedback.status === 'added' || lastFeedback.status === 'undone' ? (
                 <CheckCircle2 className="h-7 w-7 shrink-0 text-emerald-400" />
-              ) : lastFeedback.status === 'not_found' ? (
+              ) : lastFeedback.status === 'not_found' ||
+                lastFeedback.status === 'change_handoff' ? (
                 <AlertTriangle className="h-7 w-7 shrink-0 text-amber-400" />
               ) : (
                 <XCircle className="h-7 w-7 shrink-0 text-red-400" />
@@ -415,12 +570,6 @@ export function ScannerView({
                 <div className="text-sm font-black">
                   {lastFeedback ? lastFeedback.message : 'スキャン待機中'}
                 </div>
-                {lastFeedback?.status === 'added' && (
-                  <div className="tabular-nums mt-0.5 text-xs font-semibold text-emerald-300">
-                    ¥{lastFeedback.price?.toLocaleString()} ・ カート{lastFeedback.cartQuantity}点
-                    （残在庫 {lastFeedback.remainingStock}）
-                  </div>
-                )}
               </div>
             </div>
 
@@ -458,16 +607,22 @@ export function ScannerView({
                         className={`truncate font-bold ${
                           item.status === 'added'
                             ? 'text-emerald-300'
+                            : item.status === 'undone'
+                            ? 'text-sky-300'
                             : item.status === 'not_found'
                             ? 'text-amber-300'
                             : 'text-red-400'
                         }`}
                       >
                         {item.status === 'added'
-                          ? `[OK] ${item.productName}`
+                          ? `[OK] ${item.productName}${
+                              (item.quantityDelta ?? 1) > 1 ? ` ×${item.quantityDelta}` : ''
+                            }`
+                          : item.status === 'undone'
+                          ? `[取消] ${item.productName}`
                           : item.status === 'not_found'
                           ? `[未登録] ${item.jan}`
-                          : `[ブロック] ${item.productName ?? item.jan}`}
+                          : `[停止] ${item.message}`}
                       </span>
                       {item.price !== undefined && (
                         <span className="tabular-nums shrink-0 font-mono font-bold text-slate-300">

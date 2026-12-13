@@ -198,6 +198,11 @@ export const DEFAULT_SETTINGS: BazaarSettings = {
   soundEnabled: true,
   scanCooldownMs: 1400,
   lowStockThreshold: 3,
+  targetRevenue: 50000,
+  registerId: 'R1',
+  currentOperator: '担当A',
+  operators: ['担当A', '担当B', '担当C', '先生・顧問'],
+  dailyFloats: {},
   impactTiers: DEFAULT_IMPACT_TIERS,
   spreadsheet: {
     enabled: false,

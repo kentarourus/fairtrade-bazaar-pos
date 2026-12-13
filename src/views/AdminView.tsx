@@ -2,15 +2,18 @@ import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   BarChart3,
   Calculator,
   Camera,
   Check,
+  ClipboardCheck,
   Cloud,
   Copy,
   Download,
   Edit3,
   FileSpreadsheet,
+  History,
   Home,
   ImagePlus,
   Layers,
@@ -26,6 +29,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  User,
+  Wifi,
   X,
 } from 'lucide-react';
 import type {
@@ -36,6 +41,7 @@ import type {
   Product,
 } from '../types';
 import type { PosStore } from '../hooks/usePosStore';
+import type { HostSyncController } from '../hooks/useHostSync';
 import {
   CERTIFICATION_BADGES,
   COMPANY_PRESETS,
@@ -46,6 +52,7 @@ import {
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
+import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import { compressImageFile } from '../utils/image';
 import { formatJanDisplay, isValidJan, makeValidJan13, normalizeJan } from '../utils/jan';
 import {
@@ -55,8 +62,11 @@ import {
   exportSalesDetailCsv,
   formatDateTimeJa,
   getBusinessDateString,
-  parseBackupJson,
-  parseProductsCsv,
+  parseProductsCsvWithReport,
+  validateBackupJson,
+  validateProductInput,
+  type BackupValidationResult,
+  type CsvImportReport,
 } from '../utils/csv';
 import { GAS_SCRIPT_SOURCE, getSheetWriteKey, saveSheetWriteKey, pingSpreadsheet } from '../utils/sheets';
 
@@ -64,12 +74,14 @@ export type AdminTab = 'products' | 'inventory' | 'sales' | 'sheets' | 'settings
 
 interface AdminViewProps {
   store: PosStore;
+  hostSync: HostSyncController;
   initialTab?: AdminTab;
   prefillJan?: string;
   onClearPrefillJan: () => void;
   onGoHome: () => void;
   onGoRegister: () => void;
   onGoDashboard: () => void;
+  onGoPreOpen: () => void;
 }
 
 interface ProductFormState {
@@ -81,8 +93,10 @@ interface ProductFormState {
   variant: string;
   name: string;
   price: string;
+  costPrice: string;
   stock: string;
   initialStock: string;
+  offlineQuota: string;
   countryCode: string;
   countryName: string;
   region: string;
@@ -102,8 +116,10 @@ function emptyProductForm(prefillJan = ''): ProductFormState {
     variant: '',
     name: '',
     price: '534',
+    costPrice: '',
     stock: '10',
     initialStock: '10',
+    offlineQuota: '',
     countryCode: defaultCountry.code,
     countryName: defaultCountry.name,
     region: defaultCountry.region,
@@ -123,8 +139,10 @@ function productToForm(p: Product): ProductFormState {
     variant: p.variant || '',
     name: p.name,
     price: String(p.price),
+    costPrice: p.costPrice !== undefined ? String(p.costPrice) : '',
     stock: String(p.stock),
     initialStock: String(p.initialStock),
+    offlineQuota: p.offlineQuota !== undefined ? String(p.offlineQuota) : '',
     countryCode: p.countryCode,
     countryName: p.countryName,
     region: p.region ?? '',
@@ -174,12 +192,14 @@ const EMPTY_COUNTS: CashCountDenomination = {
 
 export function AdminView({
   store,
+  hostSync,
   initialTab = 'products',
   prefillJan,
   onClearPrefillJan,
   onGoHome,
   onGoRegister,
   onGoDashboard,
+  onGoPreOpen,
 }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>(prefillJan ? 'products' : initialTab);
   const [productGroupFilter, setProductGroupFilter] = useState<string>('すべて');
@@ -191,9 +211,20 @@ export function AdminView({
   const [formError, setFormError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  // Item 16: CSV Import Preview Modal state
+  const [csvPreviewReport, setCsvPreviewReport] = useState<CsvImportReport | null>(null);
+
+  // Item 14: Safe Backup Restore Preview Modal state
+  const [backupPreview, setBackupPreview] = useState<BackupValidationResult | null>(null);
+
+  // Item 17: New operator input
+  const [newOperatorDraft, setNewOperatorDraft] = useState('');
+
   // Settings & Sheets drafts
   const [settingsDraft, setSettingsDraft] = useState(store.settings);
-  const [sheetKeyDraft, setSheetKeyDraft] = useState(() => getSheetWriteKey(store.settings.spreadsheet.webAppUrl));
+  const [sheetKeyDraft, setSheetKeyDraft] = useState(() =>
+    getSheetWriteKey(store.settings.spreadsheet.webAppUrl)
+  );
   const [sheetUrlDraft, setSheetUrlDraft] = useState(store.settings.spreadsheet.webAppUrl);
   const [sheetEnabledDraft, setSheetEnabledDraft] = useState(store.settings.spreadsheet.enabled);
   const [sheetAutoDraft, setSheetAutoDraft] = useState(store.settings.spreadsheet.autoSyncOnSale);
@@ -205,9 +236,17 @@ export function AdminView({
   const [gasCopied, setGasCopied] = useState(false);
   const [showGasPreview, setShowGasPreview] = useState(false);
 
-  // Cash Register Close Counter (金種表)
+  // Item 5: Business-date, Register & Operator-scoped Cash Close Counter
+  const todayStr = getBusinessDateString();
+  const [closeDate, setCloseDate] = useState<string>(todayStr);
+  const [closeRegisterFilter, setCloseRegisterFilter] = useState<string>(
+    store.settings.registerId || 'R1'
+  );
+  const [closeOperatorFilter, setCloseOperatorFilter] = useState<string>('ALL');
   const [cashCounts, setCashCounts] = useState<CashCountDenomination>(EMPTY_COUNTS);
-  const [startingFloat, setStartingFloat] = useState<string>('20000');
+  const [startingFloat, setStartingFloat] = useState<string>(() =>
+    String(store.settings.dailyFloats[todayStr] ?? 20000)
+  );
   const [cashNote, setCashNote] = useState<string>('');
   const [cashSending, setCashSending] = useState(false);
 
@@ -215,6 +254,8 @@ export function AdminView({
 
   const csvFileRef = useRef<HTMLInputElement | null>(null);
   const backupFileRef = useRef<HTMLInputElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const templateDownloadUrl = `${import.meta.env.BASE_URL}templates/fairtrade-bazaar-pos-template.xlsx`;
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -275,31 +316,40 @@ export function AdminView({
     if (!editingForm) return;
     const cleanJan = normalizeJan(editingForm.jan);
     const cleanCode = editingForm.productCode.trim();
-    if (!cleanJan && !cleanCode) {
-      setFormError('JANコードまたは商品番号のどちらかを入力してください。');
-      return;
-    }
-
     const group = editingForm.group.trim() || 'その他';
     const variant = editingForm.variant.trim();
     const autoName =
       editingForm.name.trim() ||
       (variant ? `${group.replace(/^チョコ・/, '')}（${variant}）` : group);
 
-    const price = Math.max(0, Math.round(Number(editingForm.price) || 0));
+    const price = Math.round(Number(editingForm.price) || 0);
+    const costPrice = editingForm.costPrice.trim()
+      ? Math.max(0, Math.round(Number(editingForm.costPrice) || 0))
+      : undefined;
     const stock = Math.max(0, Math.round(Number(editingForm.stock) || 0));
+    const offlineQuota = editingForm.offlineQuota.trim()
+      ? Math.max(0, Math.round(Number(editingForm.offlineQuota) || 0))
+      : undefined;
     const initialStock = isNewProduct
       ? stock
       : Math.max(stock, Math.round(Number(editingForm.initialStock) || stock));
 
-    if (cleanJan) {
-      const duplicate = store.products.find(
-        (p) => normalizeJan(p.jan) === cleanJan && p.id !== editingForm.id
-      );
-      if (duplicate) {
-        setFormError(`このJANコードは「${duplicate.name}」で既に登録されています。`);
-        return;
-      }
+    // Item 16: Unified validation (consistent with GAS: price >= 1, duplicate JAN check)
+    const validation = validateProductInput(
+      {
+        id: editingForm.id,
+        name: autoName,
+        jan: cleanJan,
+        productCode: cleanCode,
+        price,
+        stock,
+        costPrice,
+      },
+      store.products
+    );
+    if (!validation.ok) {
+      setFormError(validation.errors[0]);
+      return;
     }
 
     const product: Product = {
@@ -311,8 +361,10 @@ export function AdminView({
       variant,
       name: autoName,
       price,
+      costPrice,
       initialStock,
       stock,
+      offlineQuota,
       category: group.includes('チョコ') ? 'チョコレート' : group,
       countryCode: editingForm.countryCode || 'OTHER',
       countryName: editingForm.countryName.trim() || '世界の生産地',
@@ -334,15 +386,8 @@ export function AdminView({
     if (!file) return;
     try {
       const text = await file.text();
-      const { products, skipped } = parseProductsCsv(text);
-      if (products.length === 0) {
-        showToast('読み込める商品データが見つかりませんでした');
-        return;
-      }
-      const count = await store.importProducts(products, 'merge');
-      showToast(
-        `${count}件の商品をCSVから取り込みました${skipped > 0 ? `（スキップ ${skipped}件）` : ''}`
-      );
+      const report = parseProductsCsvWithReport(text, store.products);
+      setCsvPreviewReport(report);
     } catch {
       showToast('CSVファイルの読み込みに失敗しました');
     } finally {
@@ -350,25 +395,35 @@ export function AdminView({
     }
   };
 
+  const confirmCsvImport = async () => {
+    if (!csvPreviewReport || csvPreviewReport.products.length === 0) return;
+    const count = await store.importProducts(csvPreviewReport.products, 'merge');
+    showToast(`${count}件の商品をCSVから取り込みました`);
+    setCsvPreviewReport(null);
+  };
+
   const handleBackupImport = async (file: File | undefined) => {
     if (!file) return;
     try {
       const text = await file.text();
-      const bundle = parseBackupJson(text);
-      if (
-        !window.confirm(
-          `バックアップ（商品 ${bundle.products.length}件・売上 ${bundle.sales.length}件）を復元します。現在のデータは上書きされます。よろしいですか？`
-        )
-      ) {
-        return;
-      }
-      await store.restoreBackup(bundle);
-      if (bundle.settings) setSettingsDraft(bundle.settings);
-      showToast('バックアップデータを復元しました');
+      const validation = validateBackupJson(text);
+      setBackupPreview(validation);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '復元に失敗しました');
+      showToast(err instanceof Error ? err.message : 'バックアップ読込に失敗しました');
     } finally {
       if (backupFileRef.current) backupFileRef.current.value = '';
+    }
+  };
+
+  const confirmBackupRestore = async () => {
+    if (!backupPreview?.ok || !backupPreview.bundle) return;
+    try {
+      await store.restoreBackup(backupPreview.bundle);
+      if (backupPreview.bundle.settings) setSettingsDraft(backupPreview.bundle.settings);
+      setBackupPreview(null);
+      showToast('バックアップデータを安全に復元しました（直前データも自動退避済）');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '復元に失敗しました（元データは保護されています）');
     }
   };
 
@@ -466,14 +521,69 @@ export function AdminView({
     return { totalStock, soldOut, lowStock };
   }, [store.products, store.settings.lowStockThreshold]);
 
-  // Cash count calculation
+  // Item 5: Accurate business-date, register, and operator-scoped cash close calculation
+  const availableCloseDates = useMemo(() => {
+    const set = new Set<string>([todayStr]);
+    store.sales.forEach((s) => {
+      if (s.businessDate) set.add(s.businessDate);
+    });
+    return Array.from(set).sort().reverse();
+  }, [store.sales, todayStr]);
+
+  const availableRegisters = useMemo(() => {
+    const set = new Set<string>([store.settings.registerId || 'R1']);
+    store.sales.forEach((s) => {
+      if (s.registerId) set.add(s.registerId);
+    });
+    return Array.from(set).sort();
+  }, [store.sales, store.settings.registerId]);
+
+  const availableOperatorsInSales = useMemo(() => {
+    const set = new Set<string>(store.settings.operators || []);
+    store.sales.forEach((s) => {
+      if (s.operatorName) set.add(s.operatorName);
+    });
+    return Array.from(set);
+  }, [store.sales, store.settings.operators]);
+
+  const operatorBreakdown = useMemo(() => {
+    const map = new Map<string, { count: number; revenue: number }>();
+    for (const s of store.sales) {
+      if (s.status !== 'completed') continue;
+      const op = s.operatorName || '未設定';
+      const cur = map.get(op) ?? { count: 0, revenue: 0 };
+      cur.count += 1;
+      cur.revenue += s.totalAmount;
+      map.set(op, cur);
+    }
+    return Array.from(map.entries())
+      .map(([name, v]) => ({ name, ...v }))
+      .sort((a, b) => b.revenue - a.revenue);
+  }, [store.sales]);
+
+  const scopedCloseSalesRevenue = useMemo(() => {
+    return store.sales
+      .filter((s) => {
+        if (s.status !== 'completed') return false;
+        if (s.businessDate !== closeDate) return false;
+        if (closeRegisterFilter !== 'ALL' && (s.registerId || 'R1') !== closeRegisterFilter) {
+          return false;
+        }
+        if (closeOperatorFilter !== 'ALL' && (s.operatorName || '') !== closeOperatorFilter) {
+          return false;
+        }
+        return true;
+      })
+      .reduce((sum, s) => sum + s.totalAmount, 0);
+  }, [store.sales, closeDate, closeRegisterFilter, closeOperatorFilter]);
+
   const cashCountTotal = useMemo(
     () => DENOMINATIONS.reduce((sum, d) => sum + (cashCounts[d.key] || 0) * d.value, 0),
     [cashCounts]
   );
   const floatNum = Math.max(0, Math.round(Number(startingFloat) || 0));
   const netCashIncrease = cashCountTotal - floatNum;
-  const cashDiscrepancy = netCashIncrease - salesStats.totalRevenue;
+  const cashDiscrepancy = netCashIncrease - scopedCloseSalesRevenue;
 
   const handleSaveSheetConfig = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -490,27 +600,18 @@ export function AdminView({
     showToast('スプレッドシート連携設定を保存しました');
   };
 
+  // Item 11: Connection test is strictly read-only — does NOT silently save or enable settings!
   const handleTestSheetConnection = async () => {
     setSheetBusy(true);
     setSheetTestMsg(null);
     const url = sheetUrlDraft.trim();
     const res = await pingSpreadsheet(url, sheetKeyDraft.trim());
     if (res.ok) {
-      saveSheetWriteKey(url, sheetKeyDraft);
-      await store.updateSettings({
-        spreadsheet: {
-          ...store.settings.spreadsheet,
-          enabled: true,
-          webAppUrl: url,
-          autoSyncOnSale: sheetAutoDraft,
-          spreadsheetTitle: res.spreadsheetName,
-          lastSyncError: undefined,
-        },
-      });
-      setSheetEnabledDraft(true);
       setSheetTestMsg({
         ok: true,
-        text: `接続成功！スプレッドシート「${res.spreadsheetName}」と連携しました。`,
+        text: `接続テスト成功：「${res.spreadsheetName}」${
+          sheetKeyDraft.trim() ? '（書込キー確認済）' : '（閲覧のみ）'
+        }。反映するには下の「連携設定を保存」を押してください。`,
       });
     } else {
       setSheetTestMsg({ ok: false, text: res.error ?? '接続テストに失敗しました。' });
@@ -519,30 +620,32 @@ export function AdminView({
   };
 
   const handleSendCashCount = async () => {
-    if (!store.settings.spreadsheet.webAppUrl.trim()) {
-      showToast('先に「スプレッドシート連携」タブでURLを設定してください');
-      return;
-    }
     setCashSending(true);
     const now = Date.now();
+    await store.setDailyFloat(closeDate, floatNum);
     const record: CashCountRecord = {
-      id: `cash-${now}`,
+      id: `cash-${closeDate}-${now}`,
       timestamp: now,
-      businessDate: getBusinessDateString(now),
+      businessDate: closeDate,
+      registerId: closeRegisterFilter === 'ALL' ? 'ALL' : closeRegisterFilter,
+      operatorName:
+        closeOperatorFilter === 'ALL' ? store.settings.currentOperator : closeOperatorFilter,
       counts: cashCounts,
       startingFloat: floatNum,
       countedTotal: cashCountTotal,
       netCashIncrease,
-      expectedSalesTotal: salesStats.totalRevenue,
+      expectedSalesTotal: scopedCloseSalesRevenue,
       discrepancy: cashDiscrepancy,
       note: cashNote.trim(),
     };
-    const res = await store.sendCashCountToSheet(record);
+    const res = await store.saveAndSendCashCount(record);
     setCashSending(false);
     if (res.ok) {
-      showToast('現金点検（金種表）をスプレッドシートへ記録しました！');
+      showToast(`${closeDate} のレジ締め結果を保存・同期しました！`);
+    } else if (res.savedLocally) {
+      showToast(res.error ?? '端末へレジ締め結果を保存しました（未送信キューに入りました）');
     } else {
-      showToast(res.error ?? '送信に失敗しました');
+      showToast(res.error ?? '保存に失敗しました');
     }
   };
 
@@ -594,14 +697,37 @@ export function AdminView({
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hostSync.enabled && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-950/70 px-2.5 py-1 text-[11px] font-bold text-sky-200">
+                <Wifi className="h-3.5 w-3.5 text-sky-400" />
+                親機稼働中（{hostSync.devices.length}台）
+              </span>
+            )}
+            <SyncStatusBadge
+              state={store.sheetSyncState}
+              pendingCount={Math.max(store.pendingOutboxCount, store.unsyncedSalesCount)}
+              lastSyncedAt={store.settings.spreadsheet.lastSyncedAt}
+              lastError={store.sheetSyncError}
+              conflictCount={store.syncConflicts.length}
+              compact
+              onClick={() => setTab('sheets')}
+            />
+            <button
+              type="button"
+              onClick={onGoPreOpen}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-100 hover:bg-slate-700"
+            >
+              <ClipboardCheck className="h-4 w-4 text-emerald-400" />
+              開店前チェック
+            </button>
             <button
               type="button"
               onClick={onGoDashboard}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-slate-700"
             >
               <Activity className="h-4 w-4" />
-              販売状況モニター
+              販売状況
             </button>
             <button
               type="button"
@@ -1082,21 +1208,81 @@ export function AdminView({
               </div>
             </div>
 
-            {/* Cash Close / Denomination Counter (matching last year's 1円〜10,000円 count table) */}
+            {/* Item 5: Accurate Business-Date / Register / Operator Cash Close Counter */}
             <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
                 <h3 className="flex items-center gap-1.5 text-xs font-black tracking-wide text-slate-800">
                   <Calculator className="h-4 w-4 text-emerald-700" />
-                  レジ締め・金種別現金カウント（1円玉〜10,000円札）
+                  レジ締め・金種別現金カウント（営業日・レジ・担当者別に正確に照合）
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => setCashCounts(EMPTY_COUNTS)}
-                  className="text-xs font-bold text-slate-500 hover:text-slate-800"
-                >
-                  枚数リセット
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={closeDate}
+                    onChange={(e) => {
+                      const d = e.target.value;
+                      setCloseDate(d);
+                      setStartingFloat(String(store.settings.dailyFloats[d] ?? 20000));
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+                  >
+                    {availableCloseDates.map((d) => (
+                      <option key={d} value={d}>
+                        営業日: {d}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={closeRegisterFilter}
+                    onChange={(e) => setCloseRegisterFilter(e.target.value)}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+                  >
+                    <option value="ALL">レジ: 全端末</option>
+                    {availableRegisters.map((r) => (
+                      <option key={r} value={r}>
+                        レジ: {r}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={closeOperatorFilter}
+                    onChange={(e) => setCloseOperatorFilter(e.target.value)}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+                  >
+                    <option value="ALL">担当: 全員</option>
+                    {availableOperatorsInSales.map((op) => (
+                      <option key={op} value={op}>
+                        担当: {op}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setCashCounts(EMPTY_COUNTS)}
+                    className="text-xs font-bold text-slate-500 hover:text-slate-800"
+                  >
+                    枚数リセット
+                  </button>
+                </div>
               </div>
+
+              {(store.unsyncedSalesCount > 0 || store.pendingOutboxCount > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-950">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600" />
+                    <span>
+                      未送信のデータが {Math.max(store.unsyncedSalesCount, store.pendingOutboxCount)}件 あります。レジ締め前に同期することを推奨します。
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => store.flushOutbox()}
+                    className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-black text-white hover:bg-amber-700"
+                  >
+                    今すぐ再送
+                  </button>
+                </div>
+              )}
+
               <div className="grid gap-4 p-4 lg:grid-cols-12">
                 <div className="grid grid-cols-3 gap-2 sm:grid-cols-3 lg:col-span-7">
                   {DENOMINATIONS.map((d) => (
@@ -1136,7 +1322,7 @@ export function AdminView({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-600">釣銭準備金（最初に入れた額）</span>
+                      <span className="font-bold text-slate-600">釣銭準備金（{closeDate}）</span>
                       <input
                         type="number"
                         min={0}
@@ -1152,9 +1338,11 @@ export function AdminView({
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-600">POS記録 売上合計</span>
+                      <span className="font-bold text-slate-600">
+                        対象売上（{closeDate} / {closeRegisterFilter}）
+                      </span>
                       <span className="tabular-nums font-bold text-slate-800">
-                        ¥{salesStats.totalRevenue.toLocaleString()}
+                        ¥{scopedCloseSalesRevenue.toLocaleString()}
                       </span>
                     </div>
                     <div
@@ -1175,7 +1363,7 @@ export function AdminView({
                       type="text"
                       value={cashNote}
                       onChange={(e) => setCashNote(e.target.value)}
-                      placeholder="メモ（例: 12/18 終了時点の締め確認）"
+                      placeholder="メモ（例: 閉店締め・担当交代確認）"
                       className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -1188,10 +1376,90 @@ export function AdminView({
                   >
                     <Cloud className="h-4 w-4 text-emerald-400" />
                     {cashSending
-                      ? 'スプレッドシートへ送信中...'
-                      : 'この金種カウントをスプレッドシートへ記録'}
+                      ? '締め結果を保存・同期中...'
+                      : 'レジ締め結果を確定・保存（シートにも記録）'}
                   </button>
                 </div>
+              </div>
+
+              {/* Saved Cash Close History */}
+              {store.cashCounts.length > 0 && (
+                <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-3">
+                  <div className="text-[11px] font-black text-slate-600">
+                    保存済みのレジ締め履歴（直近5件）
+                  </div>
+                  <div className="mt-1.5 divide-y divide-slate-200 text-xs">
+                    {store.cashCounts.slice(0, 5).map((rec) => (
+                      <div key={rec.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                        <div>
+                          <span className="font-mono font-bold text-slate-800">{rec.businessDate}</span>
+                          <span className="ml-2 text-slate-500">
+                            {rec.registerId} / {rec.operatorName}
+                          </span>
+                          {rec.note && <span className="ml-2 text-slate-600">（{rec.note}）</span>}
+                        </div>
+                        <div className="tabular-nums flex items-center gap-3 font-bold">
+                          <span>現金 ¥{rec.countedTotal.toLocaleString()}</span>
+                          <span
+                            className={
+                              rec.discrepancy === 0 ? 'text-emerald-700' : 'text-amber-700'
+                            }
+                          >
+                            過不足 {rec.discrepancy >= 0 ? '+' : ''}¥{rec.discrepancy.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Item 17: Operator Sales Breakdown & Audit Log */}
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="rounded-xl border border-slate-300 bg-white p-4">
+                <h3 className="flex items-center gap-1.5 border-b border-slate-200 pb-2 text-xs font-black text-slate-800">
+                  <User className="h-4 w-4 text-emerald-700" />
+                  担当者別の会計実績
+                </h3>
+                {operatorBreakdown.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">まだ会計記録がありません</p>
+                ) : (
+                  <div className="mt-2 divide-y divide-slate-100 text-xs">
+                    {operatorBreakdown.map((op) => (
+                      <div key={op.name} className="flex items-center justify-between py-2">
+                        <span className="font-bold text-slate-900">{op.name}</span>
+                        <span className="tabular-nums font-bold text-slate-700">
+                          {op.count}件 ／ ¥{op.revenue.toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-300 bg-white p-4">
+                <h3 className="flex items-center gap-1.5 border-b border-slate-200 pb-2 text-xs font-black text-slate-800">
+                  <History className="h-4 w-4 text-slate-700" />
+                  操作履歴・監査ログ（直近15件）
+                </h3>
+                {store.auditLogs.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">操作履歴はまだありません</p>
+                ) : (
+                  <div className="mt-2 max-h-52 divide-y divide-slate-100 overflow-y-auto text-[11px]">
+                    {store.auditLogs.slice(0, 15).map((log) => (
+                      <div key={log.id} className="py-1.5">
+                        <div className="flex items-center justify-between text-slate-400">
+                          <span className="font-bold text-slate-700">
+                            {log.operatorName} ({log.registerId})
+                          </span>
+                          <span className="font-mono">{formatDateTimeJa(log.timestamp)}</span>
+                        </div>
+                        <div className="text-slate-600">{log.detail}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1346,11 +1614,20 @@ export function AdminView({
                 ))}
               </div>
 
-              {/* 3 Easy Setup Steps */}
-              <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <div className="text-xs font-black text-slate-800">
-                  かんたん連携手順（初回のみ・約2分）
-                </div>
+                <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-black text-slate-800">
+                      かんたん連携手順（初回のみ・約2分）
+                    </div>
+                    <a
+                      href={templateDownloadUrl}
+                      download="fairtrade-bazaar-pos-template.xlsx"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                    >
+                      <Download className="h-3.5 w-3.5 text-emerald-400" />
+                      スプレッドシート雛形(.xlsx)をダウンロード
+                    </a>
+                  </div>
                 <ol className="space-y-2 text-xs leading-relaxed text-slate-700">
                   <li className="flex flex-wrap items-center gap-2">
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-black text-white">
@@ -1496,6 +1773,78 @@ export function AdminView({
               </form>
             </div>
 
+            {/* Item 4: Outbox Queue Status & Sync Conflict Resolution */}
+            {(store.outbox.length > 0 || store.syncConflicts.length > 0) && (
+              <div className="space-y-3 rounded-xl border-2 border-amber-400 bg-amber-50 p-4">
+                {store.outbox.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-black text-amber-950">
+                        オフライン送信待ちキュー（{store.outbox.length}件）
+                      </div>
+                      <p className="text-[11px] text-amber-900">
+                        通信復旧時に自動で順次再送されます。最後のエラー：
+                        {store.outbox[0]?.lastError || '送信待機中'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const r = await store.flushOutbox();
+                        showToast(
+                          r.ok
+                            ? `${r.processed}件の未送信データを同期しました`
+                            : r.error ?? '再送に失敗しました'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-800"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      今すぐ再送する
+                    </button>
+                  </div>
+                )}
+
+                {store.syncConflicts.length > 0 && (
+                  <div className="space-y-2 border-t border-amber-300 pt-3">
+                    <div className="text-xs font-black text-red-800">
+                      編集の競合を検出しました（{store.syncConflicts.length}件）
+                    </div>
+                    {store.syncConflicts.map((conf) => (
+                      <div
+                        key={conf.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-white p-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-black text-slate-900">{conf.productName}</div>
+                          <div className="text-[11px] text-slate-600">
+                            この端末: ¥{conf.localProduct.price} / 在庫{conf.localProduct.stock} ⇔
+                            シート側: ¥{conf.remoteProduct.price} / 在庫{conf.remoteProduct.stock}
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => store.resolveSyncConflict(conf.id, 'use_remote')}
+                            className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-800"
+                          >
+                            シート側を採用
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => store.resolveSyncConflict(conf.id, 'force_local')}
+                            className="rounded-md bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white"
+                          >
+                            端末側で上書き
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Manual Push / Pull Controls */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="rounded-xl border border-slate-300 bg-white p-5">
@@ -1513,26 +1862,46 @@ export function AdminView({
                 {store.sheetSyncError && (
                   <p className="mt-2 text-xs font-bold text-red-600">{store.sheetSyncError}</p>
                 )}
-                <button
-                  type="button"
-                  disabled={
-                    store.sheetSyncState === 'syncing' || !store.settings.spreadsheet.webAppUrl
-                  }
-                  onClick={async () => {
-                    const res = await store.syncAllToSheet();
-                    showToast(
-                      res.ok
-                        ? '全データをGoogleスプレッドシートへ同期しました！'
-                        : res.error ?? '同期に失敗しました'
-                    );
-                  }}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
-                >
-                  <Cloud className="h-4 w-4" />
-                  {store.sheetSyncState === 'syncing'
-                    ? '同期中...'
-                    : '今すぐスプレッドシートへ全同期する'}
-                </button>
+                <div className="mt-4 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      store.sheetSyncState === 'syncing' || !store.settings.spreadsheet.webAppUrl
+                    }
+                    onClick={async () => {
+                      const res = await store.syncAllToSheet();
+                      showToast(
+                        res.ok
+                          ? '全データをGoogleスプレッドシートへ同期しました！'
+                          : res.error ?? '同期に失敗しました'
+                      );
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                  >
+                    <Cloud className="h-4 w-4" />
+                    {store.sheetSyncState === 'syncing'
+                      ? '同期中...'
+                      : '今すぐスプレッドシートへ全同期する'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      store.sheetSyncState === 'syncing' || !store.settings.spreadsheet.webAppUrl
+                    }
+                    onClick={async () => {
+                      const res = await store.reconcileSheetStock();
+                      showToast(
+                        res.ok
+                          ? '売上履歴からシートの残り在庫を整合リカバリしました'
+                          : res.error ?? 'リカバリに失敗しました'
+                      );
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    売上履歴から残り在庫を整合リカバリ
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-xl border border-slate-300 bg-white p-5">
@@ -1632,6 +2001,91 @@ export function AdminView({
                     }
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600">目標売上（円）</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={settingsDraft.targetRevenue ?? 50000}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        targetRevenue: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600">この端末のレジ番号（伝票接頭辞）</label>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={settingsDraft.registerId ?? 'R1'}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        registerId: e.target.value.toUpperCase(),
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm font-bold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-bold text-slate-600">
+                    担当者リスト（交代ドロップダウンの候補）
+                  </label>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(settingsDraft.operators || []).map((op) => (
+                      <span
+                        key={op}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-800"
+                      >
+                        {op}
+                        {(settingsDraft.operators || []).length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettingsDraft({
+                                ...settingsDraft,
+                                operators: settingsDraft.operators.filter((x) => x !== op),
+                              })
+                            }
+                            className="text-slate-400 hover:text-red-600"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={newOperatorDraft}
+                        onChange={(e) => setNewOperatorDraft(e.target.value)}
+                        placeholder="担当者名を追加..."
+                        className="w-36 rounded-md border border-slate-300 px-2 py-1 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = newOperatorDraft.trim();
+                          if (!clean) return;
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            operators: Array.from(
+                              new Set([...(settingsDraft.operators || []), clean])
+                            ),
+                          });
+                          setNewOperatorDraft('');
+                        }}
+                        className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold text-white"
+                      >
+                        追加
+                      </button>
+                    </div>
+                  </div>
                 </div>
                 <div className="sm:col-span-2">
                   <label className="text-xs font-bold text-slate-600">
@@ -1756,7 +2210,9 @@ export function AdminView({
               <div className="mt-4 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => exportBackupJson(store.settings, store.products, store.sales)}
+                  onClick={() =>
+                    exportBackupJson(store.settings, store.products, store.sales, store.cashCounts)
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
                 >
                   <Download className="h-4 w-4" />
@@ -1768,8 +2224,23 @@ export function AdminView({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
                 >
                   <Upload className="h-4 w-4" />
-                  JSONから復元
+                  JSON検証＆安全復元
                 </button>
+                {store.hasPreRestoreSnapshot && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (window.confirm('直前の復元前自動退避データへ戻しますか？')) {
+                        const res = await store.restorePreRestoreSnapshot();
+                        showToast(res.ok ? '復元前のデータに戻しました' : res.error ?? '失敗しました');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    直前の自動退避から戻す
+                  </button>
+                )}
                 <input
                   ref={backupFileRef}
                   type="file"
@@ -1931,6 +2402,7 @@ export function AdminView({
                       onDetected={(code) => {
                         setEditingForm((prev) => (prev ? { ...prev, jan: code } : prev));
                         setJanScannerOpen(false);
+                        setTimeout(() => nameInputRef.current?.focus(), 80);
                       }}
                       overlayMessage="パッケージ裏のJANバーコードをかざしてください"
                     />
@@ -2047,6 +2519,7 @@ export function AdminView({
                 <div>
                   <label className="text-xs font-bold text-slate-700">表示用の正式商品名 *</label>
                   <input
+                    ref={nameInputRef}
                     type="text"
                     required
                     value={editingForm.name}
@@ -2057,10 +2530,10 @@ export function AdminView({
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-700">販売価格（税込・円）*</label>
+                  <label className="text-xs font-bold text-slate-700">販売価格（税込・1円以上）*</label>
                   <input
                     type="number"
-                    min={0}
+                    min={1}
                     required
                     value={editingForm.price}
                     onChange={(e) => setEditingForm({ ...editingForm, price: e.target.value })}
@@ -2076,6 +2549,30 @@ export function AdminView({
                     required
                     value={editingForm.stock}
                     onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
+                    className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">仕入原価（円・任意・粗利分析用）</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingForm.costPrice}
+                    onChange={(e) => setEditingForm({ ...editingForm, costPrice: e.target.value })}
+                    placeholder="例: 350"
+                    className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">オフライン割当上限（複数レジ用・任意）</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingForm.offlineQuota}
+                    onChange={(e) => setEditingForm({ ...editingForm, offlineQuota: e.target.value })}
+                    placeholder="空欄で制限なし"
                     className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
                   />
                 </div>
@@ -2214,6 +2711,177 @@ export function AdminView({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Item 16: CSV Import Preview & Row-Level Validation Modal */}
+      {csvPreviewReport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
+          <div className="animate-pop-in max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-300 bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-base font-black text-slate-900">
+                  CSV取り込みプレビュー（{csvPreviewReport.formatLabel}）
+                </h2>
+                <p className="text-xs text-slate-500">
+                  取り込み可能: <strong className="text-emerald-700">{csvPreviewReport.products.length}件</strong> ／ スキップ: {csvPreviewReport.skipped}件 ／ 指摘: {csvPreviewReport.issues.length}件
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCsvPreviewReport(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {csvPreviewReport.issues.length > 0 && (
+              <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs">
+                <div className="font-black text-amber-950">確認が必要な行（エラー・警告）</div>
+                {csvPreviewReport.issues.map((iss, idx) => (
+                  <div
+                    key={idx}
+                    className={`rounded-md px-2.5 py-1.5 ${
+                      iss.level === 'error'
+                        ? 'bg-red-100 text-red-900'
+                        : 'bg-white text-amber-950'
+                    }`}
+                  >
+                    <span className="font-mono font-black">{iss.rowNumber}行目:</span> {iss.message}
+                    <span className="block text-[11px] opacity-80">対処: {iss.hint}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {csvPreviewReport.products.length > 0 && (
+              <div className="mt-3 max-h-56 overflow-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 text-[11px] text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2 font-bold">商品名</th>
+                      <th className="px-3 py-2 font-bold">JAN / 品番</th>
+                      <th className="px-3 py-2 text-right font-bold">価格</th>
+                      <th className="px-3 py-2 text-right font-bold">在庫</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {csvPreviewReport.products.slice(0, 30).map((p) => (
+                      <tr key={p.id}>
+                        <td className="px-3 py-1.5 font-bold text-slate-900">{p.name}</td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-slate-500">
+                          {p.jan || p.productCode || '-'}
+                        </td>
+                        <td className="tabular-nums px-3 py-1.5 text-right">¥{p.price.toLocaleString()}</td>
+                        <td className="tabular-nums px-3 py-1.5 text-right">{p.stock}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCsvPreviewReport(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                disabled={csvPreviewReport.products.length === 0}
+                onClick={confirmCsvImport}
+                className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-black text-white hover:bg-emerald-800 disabled:opacity-40"
+              >
+                {csvPreviewReport.products.length}件を取り込む
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Item 14: Safe Backup Restore Validation & Preview Modal */}
+      {backupPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
+          <div className="animate-pop-in w-full max-w-md rounded-2xl border border-slate-300 bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-base font-black text-slate-900">バックアップ復元の確認</h2>
+              <button
+                type="button"
+                onClick={() => setBackupPreview(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {!backupPreview.ok ? (
+              <div className="mt-3 space-y-1.5 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-bold text-red-800">
+                <div>ファイル検証に失敗したため復元を中止しました（現在のデータは安全です）：</div>
+                {backupPreview.errors.map((err, i) => (
+                  <div key={i}>・{err}</div>
+                ))}
+              </div>
+            ) : (
+              backupPreview.summary && (
+                <div className="mt-3 space-y-3 text-xs">
+                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 space-y-1.5">
+                    <div className="font-black text-emerald-950">
+                      {backupPreview.summary.bazaarName}
+                    </div>
+                    <div className="text-emerald-900">
+                      作成日時：{formatDateTimeJa(backupPreview.summary.exportedAt)}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 text-center">
+                      <div className="rounded-lg bg-white p-2">
+                        <div className="text-[10px] text-slate-500">商品数</div>
+                        <div className="tabular-nums text-base font-black text-slate-900">
+                          {backupPreview.summary.productCount}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white p-2">
+                        <div className="text-[10px] text-slate-500">売上件数</div>
+                        <div className="tabular-nums text-base font-black text-slate-900">
+                          {backupPreview.summary.salesCount}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white p-2">
+                        <div className="text-[10px] text-slate-500">売上合計</div>
+                        <div className="tabular-nums text-base font-black text-emerald-700">
+                          ¥{backupPreview.summary.totalRevenue.toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    復元前に現在のデータは自動退避され、一括トランザクションで安全に反映されます（途中でエラーが起きた場合は自動で元に戻ります）。
+                  </p>
+                </div>
+              )
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBackupPreview(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700"
+              >
+                閉じる
+              </button>
+              {backupPreview.ok && (
+                <button
+                  type="button"
+                  onClick={confirmBackupRestore}
+                  className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-black text-white hover:bg-emerald-800"
+                >
+                  検証済みデータを復元する
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -6,43 +6,58 @@ import {
   ExternalLink,
   Laptop,
   RefreshCw,
+  ShieldAlert,
   Smartphone,
+  UserCheck,
+  UserX,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { ConnectedDevice } from '../types';
+import type { ConnectedDevice, PendingRegisterRequest } from '../types';
 import { buildPairingUrl, type HostStatus } from '../utils/sync';
 
 interface PairingModalProps {
   open: boolean;
   onClose: () => void;
   roomCode: string;
+  channelId?: string;
   hostEnabled: boolean;
   hostStatus: HostStatus;
   hostError?: string;
   devices: ConnectedDevice[];
+  pendingApprovals?: PendingRegisterRequest[];
+  isAdminAuthorized?: boolean;
   onToggleHost: (enabled: boolean) => void;
   onRegenerateRoom: () => void;
+  onApproveRegister?: (clientId: string, grantWriteKey: boolean) => void;
+  onRejectRegister?: (clientId: string) => void;
+  onKickDevice?: (clientId: string) => void;
 }
 
 export function PairingModal({
   open,
   onClose,
   roomCode,
+  channelId,
   hostEnabled,
   hostStatus,
   hostError,
   devices,
+  pendingApprovals = [],
+  isAdminAuthorized = true,
   onToggleHost,
   onRegenerateRoom,
+  onApproveRegister,
+  onRejectRegister,
+  onKickDevice,
 }: PairingModalProps) {
   const [scannerQr, setScannerQr] = useState<string>('');
   const [customerQr, setCustomerQr] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const scannerUrl = buildPairingUrl('scanner', roomCode);
-  const customerUrl = buildPairingUrl('customer', roomCode);
+  const scannerUrl = buildPairingUrl('scanner', roomCode, channelId);
+  const customerUrl = buildPairingUrl('customer', roomCode, channelId);
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
@@ -82,9 +97,9 @@ export function PairingModal({
           <div className="flex items-center gap-2.5">
             <Wifi className="h-5 w-5 text-emerald-400" />
             <div>
-              <h2 className="text-base font-bold">端末連携設定（スキャナー・お客さん画面）</h2>
+              <h2 className="text-base font-bold">端末連携設定（常時維持・暗号化通信）</h2>
               <p className="text-xs text-slate-300">
-                子機端末からQRコードを読み取るか、4桁の数字コードとパスワードを入力して同期します
+                管理画面やライブモニターへ移動しても接続は途切れません。4桁コード＋パスワードで安全に接続します。
               </p>
             </div>
           </div>
@@ -98,7 +113,63 @@ export function PairingModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="space-y-4 p-5">
+          {/* Pending Sub-Register Approval Requests */}
+          {pendingApprovals.length > 0 && (
+            <div className="rounded-xl border-2 border-amber-500 bg-amber-50 p-4">
+              <div className="flex items-center gap-2 text-sm font-black text-amber-950">
+                <ShieldAlert className="h-5 w-5 text-amber-600" />
+                新しいレジ端末からの参加承認リクエスト（{pendingApprovals.length}件）
+              </div>
+              <div className="mt-3 space-y-2">
+                {pendingApprovals.map((req) => (
+                  <div
+                    key={req.clientId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-white p-3"
+                  >
+                    <div>
+                      <div className="text-xs font-black text-slate-900">{req.deviceName}</div>
+                      <div className="text-[11px] text-slate-500">
+                        役割: サブレジ ・ 経由: {req.transport}
+                      </div>
+                    </div>
+                    {isAdminAuthorized ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onApproveRegister?.(req.clientId, true)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                          承認（書込可）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onApproveRegister?.(req.clientId, false)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                        >
+                          承認（閲覧のみ）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRejectRegister?.(req.clientId)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700"
+                        >
+                          <UserX className="h-3.5 w-3.5" />
+                          拒否
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-xs font-bold text-amber-800">
+                        承認には管理者権限が必要です
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Host Status Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white p-4">
             <div className="flex items-center gap-3">
@@ -115,7 +186,9 @@ export function PairingModal({
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-500">4桁の数字コード（パスワード保護中）</span>
+                  <span className="text-xs font-bold text-slate-500">
+                    4桁の数字コード（暗号化中継・パスワード保護）
+                  </span>
                   <span
                     className={`rounded px-2 py-0.5 text-[11px] font-bold ${
                       !hostEnabled
@@ -157,14 +230,16 @@ export function PairingModal({
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onRegenerateRoom}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                再発行
-              </button>
+              {isAdminAuthorized && (
+                <button
+                  type="button"
+                  onClick={onRegenerateRoom}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  再発行
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onToggleHost(!hostEnabled)}
@@ -188,7 +263,7 @@ export function PairingModal({
           {isLocalhost && (
             <div className="rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2.5 text-xs leading-relaxed text-sky-950">
               <strong>ローカル検証モード（localhost）：</strong>
-              下の「別タブで開く」で同一PC上の3画面連携をすぐテストできます。スマホやChromebookと接続する際は、公開HTTPS URLまたは同一Wi-FiのHTTPSアドレスで開いてください。
+              下の「別タブで開く」で同一PC上の3画面連携をすぐテストできます。スマホやChromebookと接続する際は、公開HTTPS URLで開いてください。
             </div>
           )}
 
@@ -201,7 +276,7 @@ export function PairingModal({
                 ハンドスキャナー（スマホ用）
               </div>
               <p className="mt-1.5 text-xs text-slate-600">
-                標準カメラで読み取るとスキャナー画面が起動します
+                QRコードを読み取ってパスワードを入力すると接続できます
               </p>
               <div className="my-3 flex h-44 w-44 items-center justify-center rounded-lg border border-slate-200 bg-white p-2">
                 {scannerQr ? (
@@ -214,7 +289,7 @@ export function PairingModal({
                 <button
                   type="button"
                   onClick={() => copyText('scanner', scannerUrl)}
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
                 >
                   {copiedKey === 'scanner' ? (
                     <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -227,7 +302,7 @@ export function PairingModal({
                   href={scannerUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   別タブで開く
@@ -242,7 +317,7 @@ export function PairingModal({
                 お客さん向け画面（Chromebook用）
               </div>
               <p className="mt-1.5 text-xs text-slate-600">
-                ChromebookでURLを開くかルームコードを入力してください
+                ChromebookでURLを開くか4桁コード＋パスワードを入力してください
               </p>
               <div className="my-3 flex h-44 w-44 items-center justify-center rounded-lg border border-slate-200 bg-white p-2">
                 {customerQr ? (
@@ -255,7 +330,7 @@ export function PairingModal({
                 <button
                   type="button"
                   onClick={() => copyText('customer', customerUrl)}
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
                 >
                   {copiedKey === 'customer' ? (
                     <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -268,7 +343,7 @@ export function PairingModal({
                   href={customerUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   別タブで開く
@@ -277,14 +352,14 @@ export function PairingModal({
             </div>
           </div>
 
-          {/* Connected Devices */}
+          {/* Connected Devices with Kick / Force Disconnect */}
           <div className="rounded-xl border border-slate-300 bg-white p-4">
             <h3 className="text-xs font-bold text-slate-500">
               接続中の子機端末（{devices.length}台）
             </h3>
             {devices.length === 0 ? (
               <p className="mt-2 text-xs text-slate-500">
-                接続中の端末はありません。上のQRコードまたは別タブから接続するとここに表示されます。
+                接続中の端末はありません。上のQRコードまたは4桁コードから接続するとここに表示されます。
               </p>
             ) : (
               <div className="mt-2 flex flex-wrap gap-2">
@@ -301,9 +376,25 @@ export function PairingModal({
                     )}
                     <span>{d.deviceName}</span>
                     <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                      {d.role === 'scanner' ? 'スキャナー' : 'お客さん画面'}・
-                      {d.transport === 'local' ? '同一PC' : 'P2P'}
+                      {d.role === 'scanner'
+                        ? 'スキャナー'
+                        : d.role === 'customer'
+                        ? 'お客さん画面'
+                        : d.role === 'dashboard'
+                        ? 'モニター'
+                        : 'サブレジ'}
+                      ・{d.transport === 'local' ? '同一PC' : d.transport === 'peer' ? 'P2P' : 'HTTPS'}
                     </span>
+                    {isAdminAuthorized && onKickDevice && (
+                      <button
+                        type="button"
+                        onClick={() => onKickDevice(d.peerId)}
+                        className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-black text-red-700 hover:bg-red-600 hover:text-white"
+                        title="この端末を強制切断する"
+                      >
+                        切断
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>

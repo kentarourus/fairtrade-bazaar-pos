@@ -1,5 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { BazaarSettings, Product, SaleRecord } from '../types';
+import type {
+  AuditLogEntry,
+  BazaarSettings,
+  BazaarWorkspaceSummary,
+  CashCountRecord,
+  OutboxEntry,
+  Product,
+  SaleRecord,
+} from '../types';
 import { DEFAULT_SETTINGS } from '../data/presets';
 import { getBusinessDateString } from './csv';
 
@@ -14,36 +22,140 @@ interface PosDbSchema extends DBSchema {
     value: SaleRecord;
     indexes: { 'by-timestamp': number };
   };
+  outbox: {
+    key: string;
+    value: OutboxEntry;
+    indexes: { 'by-created': number };
+  };
+  cashCounts: {
+    key: string;
+    value: CashCountRecord;
+    indexes: { 'by-date': string };
+  };
+  auditLogs: {
+    key: string;
+    value: AuditLogEntry;
+    indexes: { 'by-timestamp': number };
+  };
   meta: {
     key: string;
     value: unknown;
   };
 }
 
-const DB_NAME = 'fairtrade-bazaar-pos';
-const DB_VERSION = 1;
+const LEGACY_DB_NAME = 'fairtrade-bazaar-pos';
+const DB_VERSION = 2;
+const WORKSPACES_REGISTRY_KEY = 'ftbpos.workspaces.v1';
+const ACTIVE_WORKSPACE_KEY = 'ftbpos.activeWorkspaceId.v1';
+const PRE_RESTORE_SNAPSHOT_KEY = 'ftbpos.preRestoreSnapshot.v1';
 
-let dbPromise: Promise<IDBPDatabase<PosDbSchema>> | null = null;
+let activeWorkspaceId = 'default';
+const dbCache = new Map<string, Promise<IDBPDatabase<PosDbSchema>>>();
 
-function getDb(): Promise<IDBPDatabase<PosDbSchema>> {
-  if (!dbPromise) {
-    dbPromise = openDB<PosDbSchema>(DB_NAME, DB_VERSION, {
-      upgrade(db) {
-        if (!db.objectStoreNames.contains('products')) {
-          const pStore = db.createObjectStore('products', { keyPath: 'id' });
-          pStore.createIndex('by-jan', 'jan', { unique: false });
-        }
-        if (!db.objectStoreNames.contains('sales')) {
-          const sStore = db.createObjectStore('sales', { keyPath: 'id' });
-          sStore.createIndex('by-timestamp', 'timestamp', { unique: false });
-        }
-        if (!db.objectStoreNames.contains('meta')) {
-          db.createObjectStore('meta');
-        }
-      },
-    });
+function storageGet(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
   }
-  return dbPromise;
+}
+
+function storageSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+  } catch {
+    // ignore quota / storage restrictions
+  }
+}
+
+export function getActiveWorkspaceId(): string {
+  const stored = storageGet(ACTIVE_WORKSPACE_KEY);
+  if (stored && stored.trim()) {
+    activeWorkspaceId = stored.trim();
+  }
+  return activeWorkspaceId;
+}
+
+export function setActiveWorkspaceId(workspaceId: string): void {
+  activeWorkspaceId = workspaceId.trim() || 'default';
+  storageSet(ACTIVE_WORKSPACE_KEY, activeWorkspaceId);
+}
+
+export function listSavedWorkspaces(): BazaarWorkspaceSummary[] {
+  const raw = storageGet(WORKSPACES_REGISTRY_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as BazaarWorkspaceSummary[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+export function upsertSavedWorkspace(summary: BazaarWorkspaceSummary): void {
+  const existing = listSavedWorkspaces().filter((w) => w.id !== summary.id);
+  const next = [summary, ...existing].slice(0, 30);
+  storageSet(WORKSPACES_REGISTRY_KEY, JSON.stringify(next));
+}
+
+export function removeSavedWorkspaceEntry(workspaceId: string): void {
+  const next = listSavedWorkspaces().filter((w) => w.id !== workspaceId);
+  storageSet(WORKSPACES_REGISTRY_KEY, JSON.stringify(next));
+}
+
+function resolveDbName(workspaceId = getActiveWorkspaceId()): string {
+  if (!workspaceId || workspaceId === 'default') return LEGACY_DB_NAME;
+  return `${LEGACY_DB_NAME}::${workspaceId}`;
+}
+
+export async function closeAllDbConnections(): Promise<void> {
+  for (const [, p] of dbCache.entries()) {
+    try {
+      const db = await p;
+      db.close();
+    } catch {
+      // ignore
+    }
+  }
+  dbCache.clear();
+}
+
+function getDb(workspaceId = getActiveWorkspaceId()): Promise<IDBPDatabase<PosDbSchema>> {
+  const dbName = resolveDbName(workspaceId);
+  const cached = dbCache.get(dbName);
+  if (cached) return cached;
+
+  const promise = openDB<PosDbSchema>(dbName, DB_VERSION, {
+    upgrade(db) {
+      if (!db.objectStoreNames.contains('products')) {
+        const pStore = db.createObjectStore('products', { keyPath: 'id' });
+        pStore.createIndex('by-jan', 'jan', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('sales')) {
+        const sStore = db.createObjectStore('sales', { keyPath: 'id' });
+        sStore.createIndex('by-timestamp', 'timestamp', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('outbox')) {
+        const oStore = db.createObjectStore('outbox', { keyPath: 'id' });
+        oStore.createIndex('by-created', 'createdAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('cashCounts')) {
+        const cStore = db.createObjectStore('cashCounts', { keyPath: 'id' });
+        cStore.createIndex('by-date', 'businessDate', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('auditLogs')) {
+        const aStore = db.createObjectStore('auditLogs', { keyPath: 'id' });
+        aStore.createIndex('by-timestamp', 'timestamp', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('meta')) {
+        db.createObjectStore('meta');
+      }
+    },
+  });
+
+  dbCache.set(dbName, promise);
+  return promise;
 }
 
 function hydrateProduct(p: Product): Product {
@@ -52,12 +164,15 @@ function hydrateProduct(p: Product): Product {
     company: p.company || 'その他',
     group: p.group || p.category || 'その他',
     variant: p.variant ?? '',
+    costPrice: p.costPrice !== undefined ? Math.max(0, Math.round(Number(p.costPrice) || 0)) : undefined,
   };
 }
 
 function hydrateSale(s: SaleRecord): SaleRecord {
   return {
     ...s,
+    registerId: s.registerId || 'R1',
+    operatorName: s.operatorName || '担当A',
     businessDate: s.businessDate || getBusinessDateString(s.timestamp),
     items: (s.items || []).map((i) => ({
       ...i,
@@ -68,9 +183,7 @@ function hydrateSale(s: SaleRecord): SaleRecord {
   };
 }
 
-export async function dbGetAllProducts(): Promise<Product[]> {
-  const db = await getDb();
-  const list = (await db.getAll('products')).map(hydrateProduct);
+function sortProductsList(list: Product[]): Product[] {
   return list.sort((a, b) => {
     const ka = `${a.company}|${a.group}|${a.variant || a.name}`;
     const kb = `${b.company}|${b.group}|${b.variant || b.name}`;
@@ -78,13 +191,23 @@ export async function dbGetAllProducts(): Promise<Product[]> {
   });
 }
 
-export async function dbPutProduct(product: Product): Promise<void> {
-  const db = await getDb();
+export async function dbGetAllProducts(workspaceId?: string): Promise<Product[]> {
+  const db = await getDb(workspaceId);
+  const list = (await db.getAll('products')).map(hydrateProduct);
+  return sortProductsList(list);
+}
+
+export async function dbPutProduct(product: Product, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.put('products', hydrateProduct(product));
 }
 
-export async function dbPutProducts(products: Product[], replace = false): Promise<void> {
-  const db = await getDb();
+export async function dbPutProducts(
+  products: Product[],
+  replace = false,
+  workspaceId?: string
+): Promise<void> {
+  const db = await getDb(workspaceId);
   const tx = db.transaction('products', 'readwrite');
   if (replace) await tx.store.clear();
   for (const product of products) {
@@ -93,29 +216,29 @@ export async function dbPutProducts(products: Product[], replace = false): Promi
   await tx.done;
 }
 
-export async function dbDeleteProduct(id: string): Promise<void> {
-  const db = await getDb();
+export async function dbDeleteProduct(id: string, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.delete('products', id);
 }
 
-export async function dbClearProducts(): Promise<void> {
-  const db = await getDb();
+export async function dbClearProducts(workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.clear('products');
 }
 
-export async function dbGetAllSales(): Promise<SaleRecord[]> {
-  const db = await getDb();
+export async function dbGetAllSales(workspaceId?: string): Promise<SaleRecord[]> {
+  const db = await getDb(workspaceId);
   const list = (await db.getAll('sales')).map(hydrateSale);
   return list.sort((a, b) => b.timestamp - a.timestamp);
 }
 
-export async function dbPutSale(sale: SaleRecord): Promise<void> {
-  const db = await getDb();
+export async function dbPutSale(sale: SaleRecord, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.put('sales', hydrateSale(sale));
 }
 
-export async function dbPutSales(sales: SaleRecord[]): Promise<void> {
-  const db = await getDb();
+export async function dbPutSales(sales: SaleRecord[], workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   const tx = db.transaction('sales', 'readwrite');
   for (const sale of sales) {
     await tx.store.put(hydrateSale(sale));
@@ -123,26 +246,31 @@ export async function dbPutSales(sales: SaleRecord[]): Promise<void> {
   await tx.done;
 }
 
-export async function dbClearSales(): Promise<void> {
-  const db = await getDb();
+export async function dbClearSales(workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.clear('sales');
 }
 
 /**
- * Atomically executes receipt numbering, stock verification & deduction,
- * and sale persistence inside a single IndexedDB readwrite transaction.
+ * Atomically executes receipt numbering (prefixed with registerId, e.g. R1-0001),
+ * stock verification & deduction, and sale persistence inside a single IndexedDB transaction.
  */
-export async function dbCommitSaleAtomic(params: {
-  items: SaleRecord['items'];
-  totalAmount: number;
-  receivedAmount: number;
-  changeAmount: number;
-  countries: string[];
-  impactMessage: string;
-  timestamp: number;
-  businessDate: string;
-}): Promise<{ sale: SaleRecord; products: Product[] }> {
-  const db = await getDb();
+export async function dbCommitSaleAtomic(
+  params: {
+    items: SaleRecord['items'];
+    totalAmount: number;
+    receivedAmount: number;
+    changeAmount: number;
+    countries: string[];
+    impactMessage: string;
+    timestamp: number;
+    businessDate: string;
+    registerId?: string;
+    operatorName?: string;
+  },
+  workspaceId?: string
+): Promise<{ sale: SaleRecord; products: Product[] }> {
+  const db = await getDb(workspaceId);
   const tx = db.transaction(['products', 'sales', 'meta'], 'readwrite');
   const pStore = tx.objectStore('products');
   const sStore = tx.objectStore('sales');
@@ -157,7 +285,6 @@ export async function dbCommitSaleAtomic(params: {
   const allProducts = allProductsRaw.map(hydrateProduct);
   const prodById = new Map(allProducts.map((p) => [p.id, p]));
 
-  // Aggregate requested quantity per productId (in case of duplicate lines)
   const qtyById = new Map<string, number>();
   for (const item of params.items) {
     qtyById.set(item.productId, (qtyById.get(item.productId) ?? 0) + item.quantity);
@@ -166,18 +293,22 @@ export async function dbCommitSaleAtomic(params: {
   for (const [productId, reqQty] of qtyById.entries()) {
     const prod = prodById.get(productId);
     if (!prod || prod.stock < reqQty) {
-      const name = prod?.name ?? params.items.find((i) => i.productId === productId)?.name ?? productId;
+      const name =
+        prod?.name ?? params.items.find((i) => i.productId === productId)?.name ?? productId;
       await tx.done;
       throw new Error(`「${name}」の在庫が不足しています`);
     }
   }
 
   const nextSeq = Math.max(existingSeq ?? 0, existingSalesCount) + 1;
-  const receiptNo = `B-${String(nextSeq).padStart(4, '0')}`;
+  const regPrefix = (params.registerId || 'R1').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'R1';
+  const receiptNo = `${regPrefix}-${String(nextSeq).padStart(4, '0')}`;
 
   const sale: SaleRecord = hydrateSale({
-    id: `sale-${params.timestamp}-${nextSeq}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `sale-${params.timestamp}-${regPrefix}-${nextSeq}-${Math.random().toString(36).slice(2, 6)}`,
     receiptNo,
+    registerId: regPrefix,
+    operatorName: params.operatorName || '担当A',
     timestamp: params.timestamp,
     businessDate: params.businessDate,
     items: params.items,
@@ -210,13 +341,7 @@ export async function dbCommitSaleAtomic(params: {
   await mStore.put(nextSeq, 'receiptSeq');
   await tx.done;
 
-  updatedProducts.sort((a, b) => {
-    const ka = `${a.company}|${a.group}|${a.variant || a.name}`;
-    const kb = `${b.company}|${b.group}|${b.variant || b.name}`;
-    return ka.localeCompare(kb, 'ja');
-  });
-
-  return { sale, products: updatedProducts };
+  return { sale, products: sortProductsList(updatedProducts) };
 }
 
 /**
@@ -225,9 +350,11 @@ export async function dbCommitSaleAtomic(params: {
  */
 export async function dbCancelSaleAtomic(
   saleId: string,
-  cancelledAt: number
+  cancelledAt: number,
+  cancelledBy?: string,
+  workspaceId?: string
 ): Promise<{ sale: SaleRecord; products: Product[] } | null> {
-  const db = await getDb();
+  const db = await getDb(workspaceId);
   const tx = db.transaction(['products', 'sales'], 'readwrite');
   const pStore = tx.objectStore('products');
   const sStore = tx.objectStore('sales');
@@ -247,6 +374,7 @@ export async function dbCancelSaleAtomic(
     ...existing,
     status: 'cancelled',
     cancelledAt,
+    cancelledBy: cancelledBy || existing.operatorName,
     sheetSynced: false,
   };
 
@@ -276,21 +404,227 @@ export async function dbCancelSaleAtomic(
   await sStore.put(updatedSale);
   await tx.done;
 
-  updatedProducts.sort((a, b) => {
-    const ka = `${a.company}|${a.group}|${a.variant || a.name}`;
-    const kb = `${b.company}|${b.group}|${b.variant || b.name}`;
-    return ka.localeCompare(kb, 'ja');
-  });
-
-  return { sale: updatedSale, products: updatedProducts };
+  return { sale: updatedSale, products: sortProductsList(updatedProducts) };
 }
 
-export async function dbGetSettings(): Promise<BazaarSettings> {
-  const db = await getDb();
+/**
+ * Atomically restores products, sales, settings (and optional cashCounts) inside a
+ * single IndexedDB transaction. Any error automatically aborts and rolls back all changes!
+ * Also stores a pre-restore snapshot for manual recovery if desired.
+ */
+export async function dbRestoreBackupAtomic(
+  data: {
+    settings?: BazaarSettings;
+    products: Product[];
+    sales: SaleRecord[];
+    cashCounts?: CashCountRecord[];
+  },
+  workspaceId?: string
+): Promise<{ products: Product[]; sales: SaleRecord[]; settings?: BazaarSettings }> {
+  if (!Array.isArray(data.products) || !Array.isArray(data.sales)) {
+    throw new Error('バックアップデータが不正です（products / sales が配列ではありません）。');
+  }
+  for (const p of data.products) {
+    if (!p || typeof p.id !== 'string' || !p.id.trim() || typeof p.name !== 'string' || !p.name.trim()) {
+      throw new Error('バックアップ内の商品データに必須項目（id / name）が欠けています。復元を中止しました。');
+    }
+    if (typeof p.price !== 'number' || Number.isNaN(p.price) || p.price < 0) {
+      throw new Error(`商品「${p.name}」の価格データが不正です。復元を中止しました。`);
+    }
+  }
+  for (const s of data.sales) {
+    if (!s || typeof s.id !== 'string' || !s.id.trim() || !Array.isArray(s.items)) {
+      throw new Error('バックアップ内の売上データに破損があります。復元を中止しました。');
+    }
+  }
+
+  // Save pre-restore safety snapshot before modifying IndexedDB
+  const [prevProducts, prevSales, prevSettings] = await Promise.all([
+    dbGetAllProducts(workspaceId),
+    dbGetAllSales(workspaceId),
+    dbGetSettings(workspaceId),
+  ]);
+  try {
+    const slimProducts = prevProducts.map(({ imageDataUrl: _img, ...rest }) => rest);
+    storageSet(
+      PRE_RESTORE_SNAPSHOT_KEY,
+      JSON.stringify({
+        savedAt: Date.now(),
+        workspaceId: workspaceId || getActiveWorkspaceId(),
+        settings: prevSettings,
+        products: slimProducts,
+        sales: prevSales,
+      })
+    );
+  } catch {
+    // ignore storage quota
+  }
+
+  const db = await getDb(workspaceId);
+  const storeNames: Array<'products' | 'sales' | 'meta' | 'cashCounts'> = [
+    'products',
+    'sales',
+    'meta',
+    'cashCounts',
+  ];
+  const tx = db.transaction(storeNames, 'readwrite');
+  try {
+    const pStore = tx.objectStore('products');
+    const sStore = tx.objectStore('sales');
+    const mStore = tx.objectStore('meta');
+    const cStore = tx.objectStore('cashCounts');
+
+    await pStore.clear();
+    await sStore.clear();
+
+    const hydratedProducts = data.products.map(hydrateProduct);
+    for (const p of hydratedProducts) {
+      await pStore.put(p);
+    }
+
+    const hydratedSales = data.sales.map(hydrateSale);
+    for (const s of hydratedSales) {
+      await sStore.put(s);
+    }
+
+    if (Array.isArray(data.cashCounts)) {
+      await cStore.clear();
+      for (const c of data.cashCounts) {
+        if (c && c.id) await cStore.put(c);
+      }
+    }
+
+    let mergedSettings: BazaarSettings | undefined;
+    if (data.settings) {
+      mergedSettings = {
+        ...DEFAULT_SETTINGS,
+        ...data.settings,
+        dailyFloats: {
+          ...(data.settings.dailyFloats ?? {}),
+        },
+        operators:
+          Array.isArray(data.settings.operators) && data.settings.operators.length > 0
+            ? data.settings.operators
+            : DEFAULT_SETTINGS.operators,
+        impactTiers:
+          data.settings.impactTiers && data.settings.impactTiers.length > 0
+            ? data.settings.impactTiers
+            : DEFAULT_SETTINGS.impactTiers,
+        spreadsheet: {
+          ...DEFAULT_SETTINGS.spreadsheet,
+          ...(data.settings.spreadsheet ?? {}),
+        },
+      };
+      await mStore.put(mergedSettings, 'settings');
+    }
+
+    await mStore.put(true, 'initialized');
+    await mStore.put(hydratedSales.length, 'receiptSeq');
+    await tx.done;
+
+    return {
+      products: sortProductsList(hydratedProducts),
+      sales: hydratedSales.sort((a, b) => b.timestamp - a.timestamp),
+      settings: mergedSettings,
+    };
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // ignore if already aborted
+    }
+    throw err;
+  }
+}
+
+export function getPreRestoreSnapshot(): {
+  savedAt: number;
+  workspaceId: string;
+  settings: BazaarSettings;
+  products: Product[];
+  sales: SaleRecord[];
+} | null {
+  const raw = storageGet(PRE_RESTORE_SNAPSHOT_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================
+// Outbox (Durable Offline Sync Queue)
+// ============================================================
+
+export async function dbGetAllOutbox(workspaceId?: string): Promise<OutboxEntry[]> {
+  const db = await getDb(workspaceId);
+  const list = await db.getAll('outbox');
+  return list.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function dbPutOutbox(entry: OutboxEntry, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.put('outbox', entry);
+}
+
+export async function dbDeleteOutbox(id: string, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.delete('outbox', id);
+}
+
+export async function dbClearOutbox(workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.clear('outbox');
+}
+
+// ============================================================
+// Cash Counts (レジ締め履歴)
+// ============================================================
+
+export async function dbGetAllCashCounts(workspaceId?: string): Promise<CashCountRecord[]> {
+  const db = await getDb(workspaceId);
+  const list = await db.getAll('cashCounts');
+  return list.sort((a, b) => b.timestamp - a.timestamp);
+}
+
+export async function dbPutCashCount(record: CashCountRecord, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.put('cashCounts', record);
+}
+
+// ============================================================
+// Audit Logs (操作履歴)
+// ============================================================
+
+export async function dbGetAllAuditLogs(workspaceId?: string): Promise<AuditLogEntry[]> {
+  const db = await getDb(workspaceId);
+  const list = await db.getAll('auditLogs');
+  return list.sort((a, b) => b.timestamp - a.timestamp).slice(0, 300);
+}
+
+export async function dbAppendAuditLog(entry: AuditLogEntry, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.put('auditLogs', entry);
+}
+
+// ============================================================
+// Settings & Meta
+// ============================================================
+
+export async function dbGetSettings(workspaceId?: string): Promise<BazaarSettings> {
+  const db = await getDb(workspaceId);
   const stored = (await db.get('meta', 'settings')) as Partial<BazaarSettings> | undefined;
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    dailyFloats: {
+      ...(stored?.dailyFloats ?? {}),
+    },
+    operators:
+      Array.isArray(stored?.operators) && stored.operators.length > 0
+        ? stored.operators
+        : DEFAULT_SETTINGS.operators,
     impactTiers:
       stored?.impactTiers && stored.impactTiers.length > 0
         ? stored.impactTiers
@@ -302,17 +636,17 @@ export async function dbGetSettings(): Promise<BazaarSettings> {
   };
 }
 
-export async function dbSaveSettings(settings: BazaarSettings): Promise<void> {
-  const db = await getDb();
+export async function dbSaveSettings(settings: BazaarSettings, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.put('meta', settings, 'settings');
 }
 
-export async function dbGetMeta<T>(key: string): Promise<T | undefined> {
-  const db = await getDb();
+export async function dbGetMeta<T>(key: string, workspaceId?: string): Promise<T | undefined> {
+  const db = await getDb(workspaceId);
   return (await db.get('meta', key)) as T | undefined;
 }
 
-export async function dbSetMeta<T>(key: string, value: T): Promise<void> {
-  const db = await getDb();
+export async function dbSetMeta<T>(key: string, value: T, workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
   await db.put('meta', value, key);
 }

@@ -5,9 +5,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FlaskConical,
   KeyRound,
   Lock,
   Monitor,
@@ -20,7 +22,12 @@ import {
   Unlock,
   Wifi,
 } from 'lucide-react';
-import type { AppMode, SessionRole, SessionSyncPayload } from '../types';
+import type {
+  AppMode,
+  BazaarWorkspaceMode,
+  SessionRole,
+  SessionSyncPayload,
+} from '../types';
 import type { PosStore } from '../hooks/usePosStore';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import {
@@ -36,18 +43,18 @@ import {
   pingSpreadsheet,
   verifySessionWithSpreadsheet,
 } from '../utils/sheets';
-import {
-  parsePairingInput,
-  PosSyncClient,
-  type ClientRole,
-} from '../utils/sync';
+import { parsePairingInput, PosSyncClient, type ClientRole } from '../utils/sync';
 
 interface SessionGateViewProps {
   store: PosStore;
   initialTab?: 'start' | 'join';
   initialCode4?: string;
+  initialChannelId?: string;
   initialJoinMode?: AppMode;
-  onUnlocked: (targetMode: AppMode, opts?: { autoStartHost?: boolean; roomCode?: string }) => void;
+  onUnlocked: (
+    targetMode: AppMode,
+    opts?: { autoStartHost?: boolean; roomCode?: string; channelId?: string }
+  ) => void;
 }
 
 type JoinRoleChoice = 'scanner' | 'customer' | 'dashboard' | 'register';
@@ -63,24 +70,32 @@ export function SessionGateView({
   store,
   initialTab = 'start',
   initialCode4 = '',
+  initialChannelId,
   initialJoinMode,
   onUnlocked,
 }: SessionGateViewProps) {
   const [tab, setTab] = useState<'start' | 'join'>(initialCode4 ? 'join' : initialTab);
 
-  // Quick unlock for saved session on this device
+  // Quick unlock for saved workspaces on this device
+  const [selectedResumeWsId, setSelectedResumeWsId] = useState<string>(
+    store.session?.workspaceId || store.savedWorkspaces[0]?.id || store.workspaceId
+  );
   const [unlockPass, setUnlockPass] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlockBusy, setUnlockBusy] = useState(false);
 
-  // Tab A: Start New Session (Host)
-  const [startCode4, setStartCode4] = useState<string>(() =>
-    isValidPin4(store.roomCode) ? store.roomCode : generatePin4()
-  );
+  // Tab A: Start New Bazaar / Practice Mode (Host)
+  const [startMode, setStartMode] = useState<BazaarWorkspaceMode>('production');
+  const [startCode4, setStartCode4] = useState<string>(() => generatePin4());
   const [startPass, setStartPass] = useState('');
   const [startPassConfirm, setStartPassConfirm] = useState('');
+  const [separateAdminPass, setSeparateAdminPass] = useState(false);
+  const [adminPass, setAdminPass] = useState('');
   const [showStartPass, setShowStartPass] = useState(false);
-  const [bazaarNameDraft, setBazaarNameDraft] = useState(store.settings.bazaarName);
+  const [bazaarNameDraft, setBazaarNameDraft] = useState('学校フェアトレードバザー');
+  const [registerIdDraft, setRegisterIdDraft] = useState('R1');
+  const [carryOverProducts, setCarryOverProducts] = useState<boolean>(false);
+
   const [linkSheet, setLinkSheet] = useState<boolean>(
     Boolean(store.settings.spreadsheet.webAppUrl.trim())
   );
@@ -98,10 +113,14 @@ export function SessionGateView({
 
   // Tab B: Join & Sync with 4-digit Code + Password
   const [joinCode4, setJoinCode4] = useState<string>(() => normalizePin4(initialCode4));
+  const [joinChannelId, setJoinChannelId] = useState<string | undefined>(initialChannelId);
   const [joinPass, setJoinPass] = useState('');
   const [showJoinPass, setShowJoinPass] = useState(false);
-  const [joinRole, setJoinRole] = useState<JoinRoleChoice>(() => mapModeToJoinRole(initialJoinMode));
-  const [requestWriteSync, setRequestWriteSync] = useState(true);
+  const [joinRole, setJoinRole] = useState<JoinRoleChoice>(() =>
+    mapModeToJoinRole(initialJoinMode)
+  );
+  // Item 2: Write access request defaults to OFF (and requires host admin approval!)
+  const [requestWriteSync, setRequestWriteSync] = useState(false);
   const [qrScanOpen, setQrScanOpen] = useState(false);
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinStatusText, setJoinStatusText] = useState<string | null>(null);
@@ -110,9 +129,7 @@ export function SessionGateView({
   // Optional direct spreadsheet join (when host is offline)
   const [showDirectSheetJoin, setShowDirectSheetJoin] = useState(false);
   const [directSheetUrl, setDirectSheetUrl] = useState(store.settings.spreadsheet.webAppUrl);
-  const [directWriteKey, setDirectWriteKey] = useState(() =>
-    getSheetWriteKey(store.settings.spreadsheet.webAppUrl)
-  );
+  const [directWriteKey, setDirectWriteKey] = useState('');
 
   const activeJoinClientRef = useRef<PosSyncClient | null>(null);
   const joinTimeoutRef = useRef<number | null>(null);
@@ -124,21 +141,25 @@ export function SessionGateView({
     };
   }, []);
 
+  const templateDownloadUrl = `${import.meta.env.BASE_URL}templates/fairtrade-bazaar-pos-template.xlsx`;
+
   const handleUnlockSaved = async (e: React.FormEvent) => {
     e.preventDefault();
     setUnlockError(null);
     setUnlockBusy(true);
-    const res = await store.unlockSavedSession(unlockPass);
+    const res = await store.unlockSavedSession(unlockPass, selectedResumeWsId);
     setUnlockBusy(false);
     if (!res.ok) {
       setUnlockError(res.error ?? 'ロック解除に失敗しました');
       return;
     }
-    const savedRole = store.session?.role;
-    if (savedRole === 'scanner' || savedRole === 'customer' || savedRole === 'dashboard') {
-      onUnlocked(savedRole, { roomCode: store.session?.code4 });
+    const ws = store.savedWorkspaces.find((w) => w.id === selectedResumeWsId);
+    const role = ws?.role ?? store.session?.role;
+    const code = ws?.code4 ?? store.session?.code4;
+    if (role === 'scanner' || role === 'customer' || role === 'dashboard') {
+      onUnlocked(role, { roomCode: code });
     } else {
-      onUnlocked('home', { roomCode: store.session?.code4 });
+      onUnlocked('home', { roomCode: code });
     }
   };
 
@@ -161,7 +182,9 @@ export function SessionGateView({
       setSheetPingMsg({
         ok: true,
         text: `接続OK：「${res.spreadsheetName}」${
-          writeKey.trim() ? '（書き込み権限確認済）' : '（閲覧のみ・書き込みにはキー入力が必要）'
+          writeKey.trim()
+            ? '（書き込み権限確認済）'
+            : '（閲覧のみ・書き込みにはキー入力が必要）'
         }`,
       });
     } else {
@@ -179,14 +202,18 @@ export function SessionGateView({
       return;
     }
     if (startPass.trim().length < 4) {
-      setStartError('パスワードは4文字以上で入力してください。');
+      setStartError('参加用パスワードは4文字以上で入力してください。');
       return;
     }
     if (startPass !== startPassConfirm) {
       setStartError('確認用パスワードが一致していません。');
       return;
     }
-    if (linkSheet && !sheetUrl.trim()) {
+    if (separateAdminPass && adminPass.trim().length < 4) {
+      setStartError('管理者パスワードは4文字以上で入力してください。');
+      return;
+    }
+    if (startMode === 'production' && linkSheet && !sheetUrl.trim()) {
       setStartError(
         'スプレッドシートを紐付ける場合は Apps Script URL を入力してください（あとから設定する場合はチェックを外してください）。'
       );
@@ -197,10 +224,16 @@ export function SessionGateView({
     const res = await store.startNewSession({
       code4,
       password: startPass.trim(),
-      bazaarName: bazaarNameDraft.trim(),
-      sheetUrl: sheetUrl.trim(),
-      writeKey: writeKey.trim(),
-      linkSpreadsheet: linkSheet,
+      adminPassword: separateAdminPass ? adminPass.trim() : undefined,
+      bazaarName:
+        bazaarNameDraft.trim() ||
+        (startMode === 'practice' ? '練習用フェアトレードバザー' : '学校フェアトレードバザー'),
+      mode: startMode,
+      carryOverProducts: startMode === 'production' && carryOverProducts,
+      registerId: registerIdDraft.trim() || 'R1',
+      sheetUrl: startMode === 'production' ? sheetUrl.trim() : '',
+      writeKey: startMode === 'production' ? writeKey.trim() : '',
+      linkSpreadsheet: startMode === 'production' && linkSheet,
     });
     setStartBusy(false);
 
@@ -245,20 +278,49 @@ export function SessionGateView({
     setJoinBusy(true);
     setJoinStatusText(`コード「${code4}」の親機レジへ認証・同期中...`);
 
-    const authHash = await computeSessionPassHash(code4, password);
+    const authHash = await computeSessionPassHash(code4, password, 'join');
     const roleForWire: ClientRole = joinRole;
+
+    const resetJoinTimeout = (ms: number) => {
+      if (joinTimeoutRef.current !== null) clearTimeout(joinTimeoutRef.current);
+      joinTimeoutRef.current = window.setTimeout(() => {
+        cleanupJoinClient();
+        setJoinBusy(false);
+        setJoinStatusText(null);
+        setJoinError(
+          `コード「${code4}」の親機レジから応答がありません。親機側で「連携親機」が起動しているか確認するか、下の「スプレッドシートから直接同期」をご利用ください。`
+        );
+        setShowDirectSheetJoin(true);
+      }, ms);
+    };
 
     const client = new PosSyncClient(
       code4,
       roleForWire,
-      `${roleForWire === 'scanner' ? 'スマホスキャナー' : roleForWire === 'customer' ? 'お客さん画面' : roleForWire === 'dashboard' ? 'ライブモニター' : 'サブレジ'}`,
+      roleForWire === 'scanner'
+        ? 'スマホスキャナー'
+        : roleForWire === 'customer'
+        ? 'お客さん画面'
+        : roleForWire === 'dashboard'
+        ? 'ライブモニター'
+        : 'サブレジ端末',
       {
         onStatusChange: (st, _tr, err) => {
           if (st === 'connecting' && err) {
             setJoinStatusText(err);
           }
         },
+        onApprovalPending: (msg) => {
+          setJoinStatusText(msg);
+          resetJoinTimeout(60000); // Give admin up to 60s to tap Approve
+        },
         onAuthFailed: (reason) => {
+          cleanupJoinClient();
+          setJoinBusy(false);
+          setJoinStatusText(null);
+          setJoinError(reason);
+        },
+        onKicked: (reason) => {
           cleanupJoinClient();
           setJoinBusy(false);
           setJoinStatusText(null);
@@ -295,27 +357,23 @@ export function SessionGateView({
             return;
           }
 
-          onUnlocked(joinRole, { roomCode: code4 });
+          onUnlocked(joinRole, {
+            roomCode: code4,
+            channelId: syncedPayload?.channelId || info.channelId || joinChannelId,
+          });
         },
       },
       {
         authHash,
+        relaySecret: password,
+        channelId: joinChannelId,
         requestWriteAccess: joinRole === 'register' && requestWriteSync,
       }
     );
 
     activeJoinClientRef.current = client;
     client.connect();
-
-    joinTimeoutRef.current = window.setTimeout(() => {
-      cleanupJoinClient();
-      setJoinBusy(false);
-      setJoinStatusText(null);
-      setJoinError(
-        `コード「${code4}」の親機レジから応答がありません。親機側で「連携親機（レジ画面）」が開いているか確認するか、下の「スプレッドシートから直接同期」をご利用ください。`
-      );
-      setShowDirectSheetJoin(true);
-    }, 12000);
+    resetJoinTimeout(14000);
   };
 
   const handleJoinViaSpreadsheet = async () => {
@@ -338,8 +396,12 @@ export function SessionGateView({
 
     setJoinBusy(true);
     setJoinStatusText('スプレッドシートで4桁コードとパスワードを照合中...');
-    const passHash = await computeSessionPassHash(code4, password);
-    const verified = await verifySessionWithSpreadsheet(url, { code4, passHash });
+    const passHash = await computeSessionPassHash(code4, password, 'join');
+    const verified = await verifySessionWithSpreadsheet(url, {
+      code4,
+      passHash,
+      role: joinRole as SessionRole,
+    });
 
     if (!verified.ok) {
       setJoinBusy(false);
@@ -348,7 +410,6 @@ export function SessionGateView({
       return;
     }
 
-    // If joining as register with a write key, verify write key too
     if (joinRole === 'register' && directWriteKey.trim()) {
       const ping = await pingSpreadsheet(url, directWriteKey.trim());
       if (!ping.ok) {
@@ -365,19 +426,22 @@ export function SessionGateView({
       role: joinRole as SessionRole,
       directSheetUrl: url,
       directWriteKey: joinRole === 'register' ? directWriteKey.trim() : undefined,
+      sheetAuthToken: verified.authToken,
       spreadsheetTitle: verified.spreadsheetName,
       initialProducts: verified.products,
-      syncedPayload: verified.bazaarName
-        ? {
-            code4,
-            bazaarName: verified.bazaarName,
-            subtitle: store.settings.subtitle,
-            welcomeMessage: store.settings.welcomeMessage,
-            spreadsheetUrl: url,
-            spreadsheetTitle: verified.spreadsheetName,
-            spreadsheetEnabled: true,
-          }
-        : undefined,
+      syncedPayload: {
+        workspaceId: `sheet-${code4}-${passHash.slice(0, 8)}`,
+        mode: 'production',
+        channelId: passHash.slice(0, 12),
+        code4,
+        bazaarName: verified.bazaarName || store.settings.bazaarName,
+        subtitle: store.settings.subtitle,
+        welcomeMessage: store.settings.welcomeMessage,
+        spreadsheetUrl: url,
+        spreadsheetTitle: verified.spreadsheetName,
+        spreadsheetEnabled: true,
+        sheetAuthToken: verified.authToken,
+      },
     });
 
     setJoinBusy(false);
@@ -390,11 +454,13 @@ export function SessionGateView({
     onUnlocked(joinRole, { roomCode: code4 });
   };
 
+  const resumableList = store.savedWorkspaces;
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* System Top Bar */}
       <header className="border-b border-slate-800 bg-slate-900 text-white">
-        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-4">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-600 text-white">
               <ScanBarcode className="h-5 w-5" />
@@ -406,20 +472,29 @@ export function SessionGateView({
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                   <ShieldCheck className="h-3 w-3" />
-                  コード・パスワード保護
+                  データ分離・権限保護
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                4桁の数字コードとパスワードで端末・スプレッドシートを同期して開始します
+                バザーごとにデータを完全分離し、4桁コード＋パスワードで端末とスプレッドシートを同期します
               </p>
             </div>
           </div>
+
+          <a
+            href={templateDownloadUrl}
+            download="fairtrade-bazaar-pos-template.xlsx"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/70 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-900"
+          >
+            <Download className="h-3.5 w-3.5" />
+            シート雛形(.xlsx)
+          </a>
         </div>
       </header>
 
       <main className="mx-auto max-w-3xl space-y-5 px-4 py-6">
-        {/* Quick Resume Card if this device already has a saved session */}
-        {store.session && (
+        {/* Saved Workspaces Resume Card */}
+        {(store.session || resumableList.length > 0) && (
           <form
             onSubmit={handleUnlockSaved}
             className="rounded-xl border-2 border-emerald-700 bg-white p-4 shadow-xs"
@@ -427,25 +502,68 @@ export function SessionGateView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Unlock className="h-4 w-4 text-emerald-700" />
-                <span className="text-sm font-black text-slate-900">
-                  前回のセッションを再開（コード：
-                  <span className="font-mono text-emerald-700">{store.session.code4}</span>）
-                </span>
+                <span className="text-sm font-black text-slate-900">前回のバザーを再開する</span>
               </div>
-              {store.session.spreadsheetLinked && (
-                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                  <FileSpreadsheet className="h-3 w-3" />
-                  {store.session.spreadsheetTitle || 'スプレッドシート紐付け済'}
-                </span>
-              )}
+              <span className="text-[11px] font-bold text-slate-500">
+                バザーごとに独立保存されています
+              </span>
             </div>
+
+            {resumableList.length > 0 && (
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                {resumableList.slice(0, 4).map((ws) => {
+                  const selected = selectedResumeWsId === ws.id;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      onClick={() => setSelectedResumeWsId(ws.id)}
+                      className={`flex items-start justify-between gap-2 rounded-lg border p-2.5 text-left transition ${
+                        selected
+                          ? 'border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700'
+                          : 'border-slate-200 bg-slate-50 hover:bg-white'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          {ws.mode === 'practice' && (
+                            <span className="rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-black text-white">
+                              練習
+                            </span>
+                          )}
+                          <span className="truncate text-xs font-black text-slate-900">
+                            {ws.name}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                          コード: {ws.code4}
+                          {ws.spreadsheetTitle ? ` ・ ${ws.spreadsheetTitle}` : ''}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                        {ws.role === 'admin' || ws.role === 'host'
+                          ? '管理者'
+                          : ws.role === 'register'
+                          ? 'レジ'
+                          : ws.role === 'scanner'
+                          ? 'スキャナー'
+                          : ws.role === 'customer'
+                          ? 'お客様'
+                          : 'モニター'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <input
                 type="password"
                 autoComplete="current-password"
                 value={unlockPass}
                 onChange={(e) => setUnlockPass(e.target.value)}
-                placeholder="設定したパスワードを入力して再開"
+                placeholder="パスワード（参加用 または 管理者用）を入力"
                 className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-emerald-700"
               />
               <button
@@ -480,7 +598,7 @@ export function SessionGateView({
               }`}
             >
               <Lock className="h-4 w-4 text-emerald-700" />
-              <span>新しく開始する（親機）</span>
+              <span>新規バザー / 練習を開始</span>
             </button>
             <button
               type="button"
@@ -496,7 +614,7 @@ export function SessionGateView({
             </button>
           </div>
 
-          {/* ================= TAB A: START NEW SESSION ================= */}
+          {/* ================= TAB A: START NEW BAZAAR OR PRACTICE ================= */}
           {tab === 'start' && (
             <form onSubmit={handleStartNew} className="space-y-5 p-5 sm:p-6">
               {startError && (
@@ -505,18 +623,63 @@ export function SessionGateView({
                 </div>
               )}
 
-              {/* Step 1: 4-Digit Numeric Code */}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
+              {/* Production vs Practice Mode Switch */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setStartMode('production')}
+                  className={`flex items-start gap-2.5 rounded-xl border-2 p-3.5 text-left transition ${
+                    startMode === 'production'
+                      ? 'border-emerald-700 bg-emerald-50'
+                      : 'border-slate-200 bg-white hover:border-slate-400'
+                  }`}
+                >
+                  <ShoppingCart className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+                  <div>
+                    <div className="text-xs font-black text-slate-900">
+                      新規バザーを作成（本番）
+                    </div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                      過去売上ゼロの独立データで開始。サンプル商品は自動登録されません。
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartMode('practice');
+                    setLinkSheet(false);
+                  }}
+                  className={`flex items-start gap-2.5 rounded-xl border-2 p-3.5 text-left transition ${
+                    startMode === 'practice'
+                      ? 'border-orange-600 bg-orange-50'
+                      : 'border-slate-200 bg-white hover:border-slate-400'
+                  }`}
+                >
+                  <FlaskConical className="mt-0.5 h-5 w-5 shrink-0 text-orange-600" />
+                  <div>
+                    <div className="text-xs font-black text-slate-900">
+                      練習モードで開始
+                    </div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                      実物JANサンプル入り。本番データやシートへは一切書き込まれません。
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              {/* Step 1: 4-Digit Code, Bazaar Name, Register ID */}
+              <div className="grid gap-4 sm:grid-cols-12">
+                <div className="sm:col-span-4">
                   <label className="flex items-center justify-between text-xs font-black text-slate-700">
-                    <span>1. 4桁の数字コード（必須）</span>
+                    <span>1. 4桁コード</span>
                     <button
                       type="button"
                       onClick={() => setStartCode4(generatePin4())}
                       className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline"
                     >
                       <RefreshCw className="h-3 w-3" />
-                      ランダム生成
+                      生成
                     </button>
                   </label>
                   <input
@@ -527,34 +690,52 @@ export function SessionGateView({
                     value={startCode4}
                     onChange={(e) => setStartCode4(normalizePin4(e.target.value))}
                     placeholder="0000"
-                    className="mt-1.5 w-full rounded-xl border-2 border-slate-300 bg-slate-50 px-4 py-3 text-center font-mono text-3xl font-black tracking-[0.35em] text-slate-900 outline-none focus:border-slate-900 focus:bg-white"
+                    className="mt-1.5 w-full rounded-xl border-2 border-slate-300 bg-slate-50 px-3 py-2.5 text-center font-mono text-2xl font-black tracking-[0.3em] text-slate-900 outline-none focus:border-slate-900 focus:bg-white"
                   />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    スマホ・Chromebookと同期するときに使う4桁の番号です
-                  </p>
                 </div>
 
-                <div>
-                  <label className="text-xs font-black text-slate-700">バザー名（表示名）</label>
+                <div className="sm:col-span-5">
+                  <label className="text-xs font-black text-slate-700">バザー名</label>
                   <input
                     type="text"
                     value={bazaarNameDraft}
                     onChange={(e) => setBazaarNameDraft(e.target.value)}
-                    placeholder="学校フェアトレードバザー"
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
+                    placeholder="例: 2026年 文化祭フェアトレードバザー"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-3 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
                   />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    同期したお客さん画面やスプレッドシートにも共有されます
-                  </p>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="text-xs font-black text-slate-700">レジ番号</label>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={registerIdDraft}
+                    onChange={(e) => setRegisterIdDraft(e.target.value.toUpperCase())}
+                    placeholder="R1"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-3 font-mono text-sm font-black text-slate-900 outline-none focus:border-slate-900"
+                  />
                 </div>
               </div>
 
-              {/* Step 2: Password Protection */}
+              {startMode === 'production' && store.products.length > 0 && (
+                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-bold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={carryOverProducts}
+                    onChange={(e) => setCarryOverProducts(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-700"
+                  />
+                  前回のバザーから商品マスタ（{store.products.length}種類）だけを引き継ぐ（売上は0件・在庫は初期在庫へリセット）
+                </label>
+              )}
+
+              {/* Step 2: Join Password + Optional Separate Admin Password */}
               <div className="rounded-xl border border-slate-300 bg-slate-50 p-4">
                 <div className="flex items-center justify-between">
                   <label className="flex items-center gap-1.5 text-xs font-black text-slate-800">
                     <KeyRound className="h-4 w-4 text-emerald-700" />
-                    2. 同期パスワードを設定（必須・4文字以上）
+                    2. 参加・同期パスワード（必須・4文字以上）
                   </label>
                   <button
                     type="button"
@@ -565,10 +746,7 @@ export function SessionGateView({
                     {showStartPass ? '隠す' : '表示'}
                   </button>
                 </div>
-                <p className="mt-1 text-[11px] text-slate-600">
-                  このパスワードを知っている担当者・端末だけが4桁コードへ同期・接続できます。スプレッドシート設定も暗号化して安全に同期されます。
-                </p>
-                <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
                   <input
                     type={showStartPass ? 'text' : 'password'}
                     autoComplete="new-password"
@@ -576,7 +754,7 @@ export function SessionGateView({
                     minLength={4}
                     value={startPass}
                     onChange={(e) => setStartPass(e.target.value)}
-                    placeholder="パスワード（4文字以上）"
+                    placeholder="参加・同期パスワード（4文字以上）"
                     className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
                   />
                   <input
@@ -586,116 +764,153 @@ export function SessionGateView({
                     minLength={4}
                     value={startPassConfirm}
                     onChange={(e) => setStartPassConfirm(e.target.value)}
-                    placeholder="パスワード（確認用にもう一度）"
+                    placeholder="確認用にもう一度入力"
                     className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
                   />
                 </div>
-              </div>
 
-              {/* Step 3: Spreadsheet Linking */}
-              <div className="rounded-xl border border-emerald-300 bg-emerald-50/50 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs font-black text-emerald-950">
+                <div className="mt-3 border-t border-slate-200 pt-3">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
                     <input
                       type="checkbox"
-                      checked={linkSheet}
-                      onChange={(e) => setLinkSheet(e.target.checked)}
+                      checked={separateAdminPass}
+                      onChange={(e) => setSeparateAdminPass(e.target.checked)}
                       className="h-4 w-4 accent-emerald-700"
                     />
-                    <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
-                    3. Googleスプレッドシートを紐付けてリアルタイム同期する
+                    管理者専用パスワードを別に設定する（推奨：商品編集・取消・設定変更を保護）
                   </label>
-                  <button
-                    type="button"
-                    onClick={handleCopyGas}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-700 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-50"
-                  >
-                    {gasCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                    {gasCopied ? 'コピー済' : 'GASコードをコピー'}
-                  </button>
+                  {separateAdminPass && (
+                    <input
+                      type={showStartPass ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      minLength={4}
+                      value={adminPass}
+                      onChange={(e) => setAdminPass(e.target.value)}
+                      placeholder="管理者パスワード（4文字以上・代表者/先生用）"
+                      className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
+                    />
+                  )}
                 </div>
-
-                {linkSheet ? (
-                  <div className="mt-3 space-y-2.5">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-700">
-                        Apps Script ウェブアプリURL
-                      </label>
-                      <div className="mt-1 flex flex-col gap-2 sm:flex-row">
-                        <input
-                          type="url"
-                          value={sheetUrl}
-                          onChange={(e) => {
-                            setSheetUrl(e.target.value);
-                            setWriteKey(getSheetWriteKey(e.target.value));
-                            setSheetPingMsg(null);
-                          }}
-                          placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                          className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
-                        />
-                        <button
-                          type="button"
-                          disabled={sheetTesting || !sheetUrl.trim()}
-                          onClick={handleTestSheet}
-                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
-                        >
-                          <RefreshCw className={`h-3.5 w-3.5 ${sheetTesting ? 'animate-spin' : ''}`} />
-                          接続テスト
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-700">
-                        レジ書き込みキー（Apps Script スクリプトプロパティの POS_WRITE_KEY）
-                      </label>
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={writeKey}
-                        onChange={(e) => setWriteKey(e.target.value)}
-                        placeholder="レジ端末から売上・在庫を書き込む場合は入力（閲覧のみなら空欄）"
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
-                      />
-                    </div>
-
-                    {sheetPingMsg && (
-                      <div
-                        className={`rounded-lg border px-3 py-2 text-xs font-bold ${
-                          sheetPingMsg.ok
-                            ? 'border-emerald-400 bg-emerald-100/70 text-emerald-950'
-                            : 'border-red-300 bg-red-50 text-red-800'
-                        }`}
-                      >
-                        {sheetPingMsg.text}
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setShowGasHelp((v) => !v)}
-                      className="text-[11px] font-bold text-emerald-800 underline"
-                    >
-                      {showGasHelp ? 'スプレッドシート準備手順を閉じる' : 'はじめてスプレッドシートを準備する手順を見る'}
-                    </button>
-
-                    {showGasHelp && (
-                      <ol className="space-y-1 rounded-lg border border-emerald-200 bg-white p-3 text-[11px] leading-relaxed text-slate-700">
-                        <li>1. 連携したいGoogleスプレッドシートを開き「拡張機能 → Apps Script」を開く</li>
-                        <li>2. 上の「GASコードをコピー」で貼り付けて保存する</li>
-                        <li>3. 左メニュー「プロジェクトの設定」→「スクリプト プロパティ」に <code className="rounded bg-slate-100 px-1 font-bold">POS_WRITE_KEY</code> を追加して任意の長いパスワードを保存</li>
-                        <li>4. 「デプロイ → 新しいデプロイ（ウェブアプリ / アクセスできるユーザー: 全員）」で発行された URL を上欄に貼る</li>
-                      </ol>
-                    )}
-                  </div>
-                ) : (
-                  <p className="mt-2 text-[11px] text-slate-600">
-                    スプレッドシート未接続のままローカルで開始します（開始後も「管理 → スプレッドシート連携」からいつでも紐付け可能です）。
-                  </p>
-                )}
               </div>
 
-              {/* Launch Option & Primary CTA */}
+              {/* Step 3: Spreadsheet Linking (Production only) */}
+              {startMode === 'production' && (
+                <div className="rounded-xl border border-emerald-300 bg-emerald-50/50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs font-black text-emerald-950">
+                      <input
+                        type="checkbox"
+                        checked={linkSheet}
+                        onChange={(e) => setLinkSheet(e.target.checked)}
+                        className="h-4 w-4 accent-emerald-700"
+                      />
+                      <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                      3. Googleスプレッドシートを紐付けてリアルタイム同期する
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={templateDownloadUrl}
+                        download="fairtrade-bazaar-pos-template.xlsx"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Download className="h-3 w-3" />
+                        雛形(.xlsx)
+                      </a>
+                      <button
+                        type="button"
+                        onClick={handleCopyGas}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-700 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-50"
+                      >
+                        {gasCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        {gasCopied ? 'コピー済' : 'GASコピー'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {linkSheet ? (
+                    <div className="mt-3 space-y-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700">
+                          Apps Script ウェブアプリURL
+                        </label>
+                        <div className="mt-1 flex flex-col gap-2 sm:flex-row">
+                          <input
+                            type="url"
+                            value={sheetUrl}
+                            onChange={(e) => {
+                              setSheetUrl(e.target.value);
+                              setWriteKey(getSheetWriteKey(e.target.value));
+                              setSheetPingMsg(null);
+                            }}
+                            placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                            className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                          />
+                          <button
+                            type="button"
+                            disabled={sheetTesting || !sheetUrl.trim()}
+                            onClick={handleTestSheet}
+                            className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+                          >
+                            <RefreshCw className={`h-3.5 w-3.5 ${sheetTesting ? 'animate-spin' : ''}`} />
+                            接続テスト
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700">
+                          レジ書き込みキー（Apps Script スクリプトプロパティの POS_WRITE_KEY）
+                        </label>
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          value={writeKey}
+                          onChange={(e) => setWriteKey(e.target.value)}
+                          placeholder="レジ端末から売上・在庫を書き込む場合は入力"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                        />
+                      </div>
+
+                      {sheetPingMsg && (
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+                            sheetPingMsg.ok
+                              ? 'border-emerald-400 bg-emerald-100/70 text-emerald-950'
+                              : 'border-red-300 bg-red-50 text-red-800'
+                          }`}
+                        >
+                          {sheetPingMsg.text}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowGasHelp((v) => !v)}
+                        className="text-[11px] font-bold text-emerald-800 underline"
+                      >
+                        {showGasHelp
+                          ? '準備手順を閉じる'
+                          : '雛形(.xlsx)を使ったスプレッドシート準備手順を見る'}
+                      </button>
+
+                      {showGasHelp && (
+                        <ol className="space-y-1 rounded-lg border border-emerald-200 bg-white p-3 text-[11px] leading-relaxed text-slate-700">
+                          <li>1. 上の「雛形(.xlsx)」をダウンロードして Google ドライブへアップロードし、「Googleスプレッドシートで開く」</li>
+                          <li>2. 「拡張機能 → Apps Script」を開き、「GASコピー」でコードを貼り付けて保存</li>
+                          <li>3. 「プロジェクトの設定 → スクリプト プロパティ」に <code className="rounded bg-slate-100 px-1 font-bold">POS_WRITE_KEY</code> を追加して長いランダム値を保存</li>
+                          <li>4. 「デプロイ → 新しいデプロイ（ウェブアプリ / アクセスできるユーザー: 全員）」で発行されたURLを上欄に貼り付け</li>
+                        </ol>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      スプレッドシート未接続のままローカルで開始します（あとから「管理 → スプレッドシート連携」で紐付け可能）。
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Launch Option & CTA */}
               <div className="space-y-3 border-t border-slate-200 pt-4">
                 <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
                   <input
@@ -710,17 +925,22 @@ export function SessionGateView({
                 <button
                   type="submit"
                   disabled={startBusy}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 py-3.5 text-base font-black text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-50"
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-base font-black text-white shadow-sm transition disabled:opacity-50 ${
+                    startMode === 'practice'
+                      ? 'bg-orange-600 hover:bg-orange-700'
+                      : 'bg-emerald-700 hover:bg-emerald-800'
+                  }`}
                 >
                   {startBusy ? (
                     <>
                       <RefreshCw className="h-5 w-5 animate-spin" />
-                      スプレッドシート紐付け・開始処理中...
+                      開始処理中...
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="h-5 w-5" />
-                      コード「{startCode4 || '----'}」でバザーを開始する
+                      コード「{startCode4 || '----'}」で
+                      {startMode === 'practice' ? '練習モードを開始' : '新規バザーを開始'}
                     </>
                   )}
                 </button>
@@ -753,6 +973,7 @@ export function SessionGateView({
                       const parsed = parsePairingInput(raw);
                       if (parsed?.room) {
                         setJoinCode4(normalizePin4(parsed.room));
+                        if (parsed.channelId) setJoinChannelId(parsed.channelId);
                         if (parsed.mode) setJoinRole(parsed.mode);
                         setQrScanOpen(false);
                       }
@@ -769,13 +990,10 @@ export function SessionGateView({
                 </div>
               ) : (
                 <form onSubmit={handleJoinViaHost} className="space-y-4">
-                  {/* 4-digit Code + Password */}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-black text-slate-700">
-                          4桁の数字コード
-                        </label>
+                        <label className="text-xs font-black text-slate-700">4桁の数字コード</label>
                         <button
                           type="button"
                           onClick={() => setQrScanOpen(true)}
@@ -799,17 +1017,13 @@ export function SessionGateView({
 
                     <div>
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-black text-slate-700">パスワード</label>
+                        <label className="text-xs font-black text-slate-700">参加パスワード</label>
                         <button
                           type="button"
                           onClick={() => setShowJoinPass((v) => !v)}
-                          className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600"
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 hover:text-slate-900"
                         >
-                          {showJoinPass ? (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" />
-                          )}
+                          {showJoinPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           {showJoinPass ? '隠す' : '表示'}
                         </button>
                       </div>
@@ -825,106 +1039,103 @@ export function SessionGateView({
                     </div>
                   </div>
 
-                  {/* Target Role Selection */}
+                  {/* Role Selector */}
                   <div>
-                    <label className="text-xs font-black text-slate-700">
-                      この端末の使い方を選択
-                    </label>
+                    <label className="text-xs font-black text-slate-700">この端末の役割</label>
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       {(
                         [
                           {
                             id: 'scanner',
                             label: 'ハンドスキャナー',
-                            sub: 'スマホでバーコード読取',
+                            sub: 'スマホ用・読取専用',
                             icon: Smartphone,
                           },
                           {
                             id: 'customer',
-                            label: 'お客さん向け画面',
-                            sub: 'Chromebook等に金額・産地表示',
+                            label: 'お客さん画面',
+                            sub: 'Chromebook・表示専用',
                             icon: Monitor,
                           },
                           {
                             id: 'dashboard',
                             label: '販売状況モニター',
-                            sub: '売上・在庫を閲覧専用で確認',
+                            sub: '閲覧専用・リアルタイム集計',
                             icon: Activity,
                           },
                           {
                             id: 'register',
-                            label: '2台目のレジ・管理',
-                            sub: 'スプレッドシート紐付けを同期',
+                            label: '2台目のレジ担当',
+                            sub: '会計専用・親機承認が必要',
                             icon: ShoppingCart,
                           },
                         ] as const
-                      ).map(({ id, label, sub, icon: Icon }) => {
-                        const active = joinRole === id;
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => setJoinRole(id)}
-                            className={`flex items-start gap-2.5 rounded-xl border-2 p-3 text-left transition ${
-                              active
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-400'
+                      ).map(({ id, label, sub, icon: Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setJoinRole(id)}
+                          className={`flex items-start gap-2.5 rounded-xl border-2 p-3 text-left transition ${
+                            joinRole === id
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-white text-slate-800 hover:border-slate-400'
+                          }`}
+                        >
+                          <Icon
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              joinRole === id ? 'text-emerald-400' : 'text-slate-500'
                             }`}
-                          >
-                            <Icon
-                              className={`mt-0.5 h-4 w-4 shrink-0 ${
-                                active ? 'text-emerald-400' : 'text-slate-600'
+                          />
+                          <div>
+                            <div className="text-xs font-black">{label}</div>
+                            <div
+                              className={`text-[10px] ${
+                                joinRole === id ? 'text-slate-300' : 'text-slate-500'
                               }`}
-                            />
-                            <div>
-                              <div className="text-xs font-black">{label}</div>
-                              <div
-                                className={`text-[10px] ${
-                                  active ? 'text-slate-300' : 'text-slate-500'
-                                }`}
-                              >
-                                {sub}
-                              </div>
+                            >
+                              {sub}
                             </div>
-                          </button>
-                        );
-                      })}
+                          </div>
+                        </button>
+                      ))}
                     </div>
-
-                    {joinRole === 'register' && (
-                      <label className="mt-2.5 inline-flex items-center gap-2 text-xs font-bold text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={requestWriteSync}
-                          onChange={(e) => setRequestWriteSync(e.target.checked)}
-                          className="h-4 w-4 accent-emerald-700"
-                        />
-                        親機からスプレッドシート書き込みキーも暗号化して同期する（2台目レジ用）
-                      </label>
-                    )}
                   </div>
+
+                  {joinRole === 'register' && (
+                    <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950">
+                      <input
+                        type="checkbox"
+                        checked={requestWriteSync}
+                        onChange={(e) => setRequestWriteSync(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-emerald-700"
+                      />
+                      <span>
+                        親機管理者の承認を得て、スプレッドシートへの売上書き込み権限も要求する（初期設定OFF・親機側の承認ボタンが必要です）
+                      </span>
+                    </label>
+                  )}
 
                   <button
                     type="submit"
-                    disabled={joinBusy || joinCode4.length !== 4 || !joinPass.trim()}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3.5 text-base font-black text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-40"
+                    disabled={joinBusy}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3.5 text-base font-black text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-50"
                   >
                     {joinBusy ? (
                       <>
                         <RefreshCw className="h-5 w-5 animate-spin" />
-                        認証・同期中...
+                        同期・認証中...
                       </>
                     ) : (
                       <>
                         <Wifi className="h-5 w-5 text-emerald-400" />
-                        親機と同期して使い始める
+                        親機と同期して開始する
                       </>
                     )}
                   </button>
                 </form>
               )}
 
-              {/* Direct Spreadsheet Auth Fallback (when host register isn't open) */}
+              {/* Direct Spreadsheet Fallback Join */}
               <div className="border-t border-slate-200 pt-4">
                 <button
                   type="button"
@@ -934,44 +1145,45 @@ export function SessionGateView({
                   <FileSpreadsheet className="h-4 w-4" />
                   {showDirectSheetJoin
                     ? 'スプレッドシート直接同期を閉じる'
-                    : '親機が閉じているとき：スプレッドシートURLから直接認証・同期する'}
+                    : '親機がオフラインの場合：スプレッドシートURLから直接同期する'}
                 </button>
 
                 {showDirectSheetJoin && (
                   <div className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                    <p className="text-[11px] leading-relaxed text-slate-600">
-                      親機から紐付け済みのGoogleスプレッドシートURLを入力すると、上の4桁コード・パスワードでスプレッドシートと直接照合し、商品と販売状況を同期して開始できます。
-                    </p>
-                    <input
-                      type="url"
-                      value={directSheetUrl}
-                      onChange={(e) => setDirectSheetUrl(e.target.value)}
-                      placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
-                    />
-                    {joinRole === 'register' && (
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-700">
+                        スプレッドシート Apps Script URL
+                      </label>
                       <input
-                        type="password"
-                        autoComplete="off"
-                        value={directWriteKey}
-                        onChange={(e) => setDirectWriteKey(e.target.value)}
-                        placeholder="レジ書き込みキー（POS_WRITE_KEY・書き込みが必要な場合）"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                        type="url"
+                        value={directSheetUrl}
+                        onChange={(e) => setDirectSheetUrl(e.target.value)}
+                        placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
                       />
+                    </div>
+                    {joinRole === 'register' && (
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700">
+                          書き込みキー（レジとして書き込む場合のみ）
+                        </label>
+                        <input
+                          type="password"
+                          value={directWriteKey}
+                          onChange={(e) => setDirectWriteKey(e.target.value)}
+                          placeholder="POS_WRITE_KEY"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                        />
+                      </div>
                     )}
                     <button
                       type="button"
-                      disabled={
-                        joinBusy ||
-                        joinCode4.length !== 4 ||
-                        !joinPass.trim() ||
-                        !directSheetUrl.trim()
-                      }
+                      disabled={joinBusy}
                       onClick={handleJoinViaSpreadsheet}
                       className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 py-2.5 text-xs font-black text-white hover:bg-emerald-800 disabled:opacity-40"
                     >
                       <FileSpreadsheet className="h-4 w-4" />
-                      スプレッドシートで認証・同期して開始
+                      スプレッドシートで認証・閲覧トークンを取得して参加
                     </button>
                   </div>
                 )}

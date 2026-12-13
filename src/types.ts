@@ -1,4 +1,11 @@
-export type AppMode = 'home' | 'register' | 'scanner' | 'customer' | 'dashboard' | 'admin';
+export type AppMode =
+  | 'home'
+  | 'register'
+  | 'scanner'
+  | 'customer'
+  | 'dashboard'
+  | 'admin'
+  | 'preopen';
 
 export type CertificationBadgeId =
   | 'fairtrade'
@@ -19,8 +26,10 @@ export interface Product {
   variant: string; // Flavor / color / pattern (e.g. 'ミルク', 'ヘーゼルナッツ', 'イエティ 白')
   name: string; // Full display name (e.g. '板チョコ ミルク')
   price: number;
+  costPrice?: number; // Optional wholesale/unit cost for profit analytics
   initialStock: number;
   stock: number;
+  offlineQuota?: number; // Optional per-register offline allocation cap
   category: string;
   countryCode: string;
   countryName: string;
@@ -28,6 +37,7 @@ export interface Product {
   story: string;
   badges: CertificationBadgeId[];
   imageDataUrl?: string;
+  pinned?: boolean; // Pin frequently sold products to top of register
   updatedAt: number;
 }
 
@@ -58,6 +68,7 @@ export interface SaleItem {
   variant: string;
   name: string;
   price: number;
+  costPrice?: number;
   quantity: number;
   subtotal: number;
   countryName: string;
@@ -67,14 +78,17 @@ export interface SaleItem {
 export interface SaleRecord {
   id: string;
   receiptNo: string;
+  registerId?: string; // e.g. 'R1', 'R2'
+  operatorName?: string; // 担当者名
   timestamp: number;
-  businessDate: string; // YYYY-MM-DD for multi-day bazaar tracking (e.g. 12/18, 12/19, 12/22)
+  businessDate: string; // YYYY-MM-DD for multi-day bazaar tracking
   items: SaleItem[];
   totalAmount: number;
   receivedAmount: number;
   changeAmount: number;
   status: 'completed' | 'cancelled';
   cancelledAt?: number;
+  cancelledBy?: string;
   countries: string[];
   impactMessage: string;
   sheetSynced?: boolean;
@@ -97,6 +111,8 @@ export interface CashCountRecord {
   id: string;
   timestamp: number;
   businessDate: string;
+  registerId?: string;
+  operatorName?: string;
   counts: CashCountDenomination;
   startingFloat: number; // 釣銭準備金
   countedTotal: number;
@@ -104,6 +120,29 @@ export interface CashCountRecord {
   expectedSalesTotal: number;
   discrepancy: number;
   note: string;
+  sheetSynced?: boolean;
+}
+
+export type AuditActionType =
+  | 'session_start'
+  | 'sale_complete'
+  | 'sale_cancel'
+  | 'product_edit'
+  | 'product_delete'
+  | 'stock_adjust'
+  | 'shift_handover'
+  | 'cash_close'
+  | 'backup_restore'
+  | 'device_approve'
+  | 'device_kick';
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: number;
+  operatorName: string;
+  registerId: string;
+  action: AuditActionType;
+  detail: string;
 }
 
 export interface ImpactTier {
@@ -122,18 +161,40 @@ export interface SpreadsheetConfig {
   lastSyncError?: string;
 }
 
-export type SessionRole = 'host' | 'register' | 'scanner' | 'customer' | 'dashboard';
+export type SessionRole = 'admin' | 'host' | 'register' | 'scanner' | 'customer' | 'dashboard';
+export type BazaarWorkspaceMode = 'production' | 'practice';
 
-export interface BazaarSession {
-  code4: string; // 4-digit numeric code (e.g. '2026')
-  passHash: string; // SHA-256 salted hash of (code4, password)
+export interface BazaarWorkspaceSummary {
+  id: string;
+  name: string;
+  code4: string;
+  mode: BazaarWorkspaceMode;
   role: SessionRole;
-  unlockedAt: number;
+  createdAt: number;
+  lastOpenedAt: number;
   spreadsheetLinked: boolean;
   spreadsheetTitle?: string;
 }
 
+export interface BazaarSession {
+  workspaceId: string;
+  mode: BazaarWorkspaceMode;
+  channelId: string; // Unique per-bazaar relay channel ID to prevent cross-venue collisions
+  code4: string; // 4-digit numeric code (e.g. '2026')
+  passHash: string; // SHA-256 salted hash of (code4, joinPassword)
+  adminPassHash?: string; // Separate admin password hash (defaults to passHash if unified)
+  role: SessionRole;
+  registerId: string; // e.g. 'R1', 'R2'
+  unlockedAt: number;
+  spreadsheetLinked: boolean;
+  spreadsheetTitle?: string;
+  readOnly?: boolean;
+}
+
 export interface SessionSyncPayload {
+  workspaceId: string;
+  mode: BazaarWorkspaceMode;
+  channelId: string;
   code4: string;
   bazaarName: string;
   subtitle: string;
@@ -141,7 +202,46 @@ export interface SessionSyncPayload {
   spreadsheetUrl: string;
   spreadsheetTitle?: string;
   spreadsheetEnabled: boolean;
-  writeKey?: string; // Only included when syncing a trusted register terminal
+  registerId?: string;
+  sheetAuthToken?: string;
+  writeKey?: string; // Only included when host explicitly approves a trusted register terminal
+}
+
+export type OutboxActionType =
+  | 'recordSale'
+  | 'cancelSale'
+  | 'upsertProduct'
+  | 'deleteProduct'
+  | 'recordCashCount';
+
+export interface OutboxEntry {
+  id: string;
+  action: OutboxActionType;
+  entityId: string;
+  payload: unknown;
+  baseUpdatedAt?: number;
+  createdAt: number;
+  retryCount: number;
+  nextRetryAt: number;
+  lastError?: string;
+}
+
+export interface SyncConflict {
+  id: string;
+  productId: string;
+  productName: string;
+  localProduct: Product;
+  remoteProduct: Product;
+  detectedAt: number;
+}
+
+export interface OversoldWarning {
+  productId: string;
+  name: string;
+  stockBefore: number;
+  requested: number;
+  stockAfter: number;
+  timestamp: number;
 }
 
 export interface BazaarSettings {
@@ -151,6 +251,11 @@ export interface BazaarSettings {
   soundEnabled: boolean;
   scanCooldownMs: number;
   lowStockThreshold: number;
+  targetRevenue: number; // 目標売上（円）
+  registerId: string; // この端末のレジ番号（R1, R2など）
+  currentOperator: string; // 現在の担当者名
+  operators: string[]; // 担当者リスト
+  dailyFloats: Record<string, number>; // businessDate -> 釣銭準備金
   impactTiers: ImpactTier[];
   spreadsheet: SpreadsheetConfig;
 }
@@ -172,18 +277,35 @@ export interface CustomerDisplayState {
   updatedAt: number;
 }
 
-export type ScanFeedbackStatus = 'added' | 'checkout_busy' | 'out_of_stock' | 'stock_limit' | 'not_found';
+export type ScanFeedbackStatus =
+  | 'added'
+  | 'undone'
+  | 'checkout_busy'
+  | 'change_handoff'
+  | 'out_of_stock'
+  | 'stock_limit'
+  | 'not_found';
 
 export interface ScanFeedback {
   id: string;
   jan: string;
   status: ScanFeedbackStatus;
   message: string;
+  productId?: string;
   productName?: string;
   price?: number;
   remainingStock?: number;
   cartQuantity?: number;
+  quantityDelta?: number;
   timestamp: number;
+}
+
+export interface PendingRegisterRequest {
+  clientId: string;
+  deviceName: string;
+  role: 'register';
+  requestedAt: number;
+  transport: 'peer' | 'local' | 'relay';
 }
 
 export type SyncMessage =
@@ -199,10 +321,19 @@ export type SyncMessage =
       reason: string;
     }
   | {
+      type: 'APPROVAL_PENDING';
+      message: string;
+    }
+  | {
+      type: 'KICKED';
+      reason: string;
+    }
+  | {
       type: 'WELCOME';
       bazaarName: string;
       totalAmount: number;
       totalCount: number;
+      channelId?: string;
       encryptedSession?: {
         alg: 'AES-GCM';
         iv: string;
@@ -212,6 +343,14 @@ export type SyncMessage =
   | {
       type: 'SCAN_BARCODE';
       jan: string;
+      quantity?: number;
+      requestId: string;
+      deviceName: string;
+    }
+  | {
+      type: 'SCAN_UNDO';
+      productId?: string;
+      jan?: string;
       requestId: string;
       deviceName: string;
     }
@@ -241,5 +380,6 @@ export interface ConnectedDevice {
   role: 'scanner' | 'customer' | 'register' | 'dashboard';
   deviceName: string;
   connectedAt: number;
-  transport: 'peer' | 'local';
+  lastSeenAt: number;
+  transport: 'peer' | 'local' | 'relay';
 }

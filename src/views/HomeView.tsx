@@ -2,8 +2,7 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
-  Cloud,
-  CloudOff,
+  ClipboardCheck,
   Globe2,
   Laptop,
   Lock,
@@ -11,29 +10,32 @@ import {
   Package,
   QrCode,
   ScanBarcode,
+  ShieldCheck,
   ShoppingCart,
   Smartphone,
   Tablet,
+  Wifi,
 } from 'lucide-react';
 import type { AppMode } from '../types';
 import type { PosStore } from '../hooks/usePosStore';
+import type { HostSyncController } from '../hooks/useHostSync';
+import { SyncStatusBadge } from '../components/SyncStatusBadge';
 
 interface HomeViewProps {
   store: PosStore;
+  hostSync: HostSyncController;
   onSelectMode: (mode: AppMode, opts?: { autoStartHost?: boolean }) => void;
   onLockSession?: () => void;
 }
 
-export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) {
+export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeViewProps) {
   const completedSales = store.sales.filter((s) => s.status === 'completed');
   const totalRevenue = completedSales.reduce((sum, s) => sum + s.totalAmount, 0);
   const outOfStockCount = store.products.filter((p) => p.stock <= 0).length;
   const lowStockCount = store.products.filter(
     (p) => p.stock > 0 && p.stock <= store.settings.lowStockThreshold
   ).length;
-  const sheetLinked = Boolean(
-    store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl.trim()
-  );
+  const pendingTotal = Math.max(store.pendingOutboxCount, store.unsyncedSalesCount);
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
@@ -50,24 +52,36 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                   {store.settings.bazaarName}
                 </h1>
                 <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
-                  POS SYSTEM
+                  {store.settings.registerId}
                 </span>
+                {store.isAdminAuthorized && (
+                  <span className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-300">
+                    <ShieldCheck className="h-3 w-3" />
+                    管理者
+                  </span>
+                )}
               </div>
-              <p className="text-xs text-slate-400">{store.settings.subtitle}</p>
+              <p className="text-xs text-slate-400">
+                担当: {store.settings.currentOperator} ／ {store.settings.subtitle}
+              </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 ${
-                sheetLinked
-                  ? 'border-emerald-600/40 bg-emerald-950/60 text-emerald-300'
-                  : 'border-slate-700 bg-slate-800 text-slate-300'
-              }`}
-            >
-              {sheetLinked ? <Cloud className="h-3.5 w-3.5" /> : <CloudOff className="h-3.5 w-3.5" />}
-              {sheetLinked ? 'シート自動同期ON' : 'シート未連携'}
-            </span>
+            <SyncStatusBadge
+              state={store.sheetSyncState}
+              pendingCount={pendingTotal}
+              lastSyncedAt={store.settings.spreadsheet.lastSyncedAt}
+              lastError={store.sheetSyncError}
+              conflictCount={store.syncConflicts.length}
+              onClick={() => onSelectMode('admin')}
+            />
+            {hostSync.enabled && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-950/70 px-2.5 py-1.5 text-sky-200">
+                <Wifi className="h-3.5 w-3.5 text-sky-400" />
+                親機稼働中（{hostSync.devices.length}台）
+              </span>
+            )}
             <span className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-200">
               4桁コード:{' '}
               <span className="font-mono text-emerald-400">{store.roomCode}</span>
@@ -132,6 +146,29 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
           </div>
         </section>
 
+        {/* Pre-Open Quick Check Banner */}
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50/70 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <ClipboardCheck className="h-5 w-5 text-emerald-700" />
+            <div>
+              <div className="text-xs font-black text-emerald-950">
+                バザー当日の朝：開店前の一括動作チェック
+              </div>
+              <div className="text-[11px] text-emerald-800">
+                商品登録・JAN読取・スマホ/Chromebook接続・シート書込・釣り銭準備金・バックアップを8項目でまとめて点検できます
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectMode('preopen')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-black text-white hover:bg-emerald-800"
+          >
+            開店前チェックを開く
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </section>
+
         {/* Terminal Role Selection */}
         <section>
           <div className="mb-3 flex items-center justify-between">
@@ -139,12 +176,12 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
               端末モード選択（この端末の役割を選んでください）
             </h2>
             <span className="text-xs font-semibold text-slate-500">
-              インストール不要・ブラウザ完結
+              親機連携は画面を切り替えても維持されます
             </span>
           </div>
 
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {/* 1. POS Register (Wide card on lg) */}
+            {/* 1. POS Register */}
             <div className="flex flex-col justify-between rounded-xl border-2 border-slate-900 bg-white p-5 shadow-xs md:col-span-2 lg:col-span-2">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -165,8 +202,7 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                   </span>
                 </div>
                 <p className="mt-3 text-sm leading-relaxed text-slate-600">
-                  JANバーコード読取・商品番号検索・種類別タッチ入力・現金お釣り計算・在庫減算・スプレッドシート自動同期を行います。
-                  <strong>「1台完結」</strong>と<strong>「3台連携の親機」</strong>をワンタップで切替可能です。
+                  JANバーコード読取・売れ筋ショートカット・2段階支払い＆お釣り金種内訳・オフライン耐性キューで確実に会計します。
                 </p>
               </div>
               <div className="mt-5 grid grid-cols-2 gap-2">
@@ -201,7 +237,7 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                     <Activity className="h-5 w-5" />
                   </div>
                   <span className="rounded-md bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-900">
-                    リアルタイム監視
+                    分析・活動報告書
                   </span>
                 </div>
                 <div className="mt-3 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
@@ -209,7 +245,7 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                 </div>
                 <h3 className="text-lg font-black text-slate-900">販売状況ライブモニター</h3>
                 <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                  総売上・時間帯グラフ・グループ別（板チョコ／フィリング／ミニチョコセット等）＆種類別の販売数・残在庫・売切状況をリアルタイムで一覧します。
+                  目標達成率・時間帯推移・人気ランキング・売り切れ予測・粗利・生産国別実績・活動報告書出力まで一元確認。
                 </p>
               </div>
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-sm font-bold text-emerald-700">
@@ -238,7 +274,7 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                 </div>
                 <h3 className="text-lg font-black text-slate-900">ハンドスキャナー</h3>
                 <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                  スマホをバーコード読取専用機にします。親機レジのQRを読んでJANコードを高速送信。
+                  数量指定・もう1個・直前取消・受領ACK自動再送に対応したスマホ専用バーコードスキャナー。
                 </p>
               </div>
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-sm font-bold text-sky-700">
@@ -268,7 +304,7 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                 </div>
                 <h3 className="text-lg font-black text-slate-900">お客さん向け表示画面</h3>
                 <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                  大きな合計・お釣り・商品写真・生産国・認証ラベル・フェアトレードストーリーと応援メッセージを表示。
+                  全明細自動スクロール・大きなお釣り・フェアトレードストーリーと応援メッセージを表示。
                 </p>
               </div>
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-sm font-bold text-slate-900">
@@ -290,15 +326,15 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
                   </div>
                   <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700">
                     <BarChart3 className="h-3.5 w-3.5" />
-                    登録・シート連携
+                    {store.isAdminAuthorized ? '管理者権限あり' : '管理者パスワード保護'}
                   </span>
                 </div>
                 <div className="mt-3 text-[11px] font-bold uppercase tracking-wider text-slate-600">
                   MODE 05 / ADMIN
                 </div>
-                <h3 className="text-lg font-black text-slate-900">管理・スプレッドシート連携</h3>
+                <h3 className="text-lg font-black text-slate-900">管理・レジ締め・シート連携</h3>
                 <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                  種類別の商品登録、在庫調整、レジ締め金種表、Googleスプレッドシート自動同期設定、CSV出力。
+                  商品マスタ・CSVプレビュー取込・営業日別レジ締め・監査ログ・スプレッドシート連携＆雛形DL。
                 </p>
               </div>
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-sm font-bold text-slate-800">
@@ -314,34 +350,33 @@ export function HomeView({ store, onSelectMode, onLockSession }: HomeViewProps) 
           <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
             <Globe2 className="h-4 w-4 text-emerald-700" />
             <h3 className="text-xs font-black tracking-wide text-slate-700">
-              運用パターンの比較（テストして当日の構成を選べます）
+              推奨構成（Windowsタブレット + スマホ + Chromebook）
             </h3>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50/60 text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5 font-bold">構成パターン</th>
-                  <th className="px-4 py-2.5 font-bold">Windowsタブレット</th>
-                  <th className="px-4 py-2.5 font-bold">スマートフォン</th>
-                  <th className="px-4 py-2.5 font-bold">Chromebook</th>
-                  <th className="px-4 py-2.5 font-bold">スプレッドシート連携</th>
+                  <th className="px-4 py-2.5 font-bold">機材</th>
+                  <th className="px-4 py-2.5 font-bold">推奨ロール</th>
+                  <th className="px-4 py-2.5 font-bold">主な役割</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-slate-700">
                 <tr>
-                  <td className="px-4 py-3 font-black text-slate-900">A. 3台連携（本格レジ）</td>
-                  <td className="px-4 py-3">連携親機レジ（会計・同期）</td>
-                  <td className="px-4 py-3">ハンドスキャナー専用</td>
-                  <td className="px-4 py-3">お客さん画面 / ライブモニター</td>
-                  <td className="px-4 py-3">会計ごとに5シート自動更新</td>
+                  <td className="px-4 py-2.5 font-black text-slate-900">Windowsタブレット</td>
+                  <td className="px-4 py-2.5">メインレジ・親機（管理者）</td>
+                  <td className="px-4 py-2.5">会計確定・現金管理・端末承認・スプレッドシート自動同期</td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-3 font-black text-slate-900">B. 1台完結（複数レーン）</td>
-                  <td className="px-4 py-3">単独レジ（1レーン目）</td>
-                  <td className="px-4 py-3">単独レジ（2レーン目）</td>
-                  <td className="px-4 py-3">販売状況ライブモニター</td>
-                  <td className="px-4 py-3">各端末からシートへ合算同期</td>
+                  <td className="px-4 py-2.5 font-black text-slate-900">スマートフォン</td>
+                  <td className="px-4 py-2.5">ハンドスキャナー</td>
+                  <td className="px-4 py-2.5">JANバーコード読取・数量指定・直前取消</td>
+                </tr>
+                <tr>
+                  <td className="px-4 py-2.5 font-black text-slate-900">Chromebook</td>
+                  <td className="px-4 py-2.5">お客さん画面 / ライブモニター</td>
+                  <td className="px-4 py-2.5">お会計＆生産者ストーリー表示、または販売状況のリアルタイム監視</td>
                 </tr>
               </tbody>
             </table>
