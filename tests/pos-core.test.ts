@@ -384,7 +384,7 @@ it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品�
     expect(orange.countryName).toBe('スイス（加工）');
     expect(orange.variant).toBe('オレンジ');
     expect(store!.products.every((p) => p.variant.length > 0 && p.countryName !== '世界の生産地')).toBe(true);
-    expect(store!.products.filter((p) => Boolean(p.imageDataUrl))).toHaveLength(54);
+    expect(store!.products.filter((p) => Boolean(p.imageDataUrl))).toHaveLength(57);
 
     // Before registering JAN, scanning the barcode reports not_found
     const beforeScan = store!.addProductByJan('4524295002205', { playSound: false });

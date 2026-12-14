@@ -430,7 +430,7 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     const pSheet = wb.getWorksheet('商品マスタ・在庫')!;
     expect(pSheet.getRow(1).getCell(10).value).toBe('予定総額');
     expect(pSheet.getCell('E2').value).toBe('08316');
-    expect(wb.getWorksheet('バーコード一覧')!.getImages()).toHaveLength(111); // 57 barcodes + 54 photos
+    expect(wb.getWorksheet('バーコード一覧')!.getImages()).toHaveLength(114); // 57 barcodes + 57 photos
     const inventory = pSheet.getRows(2, 57)!;
     expect(new Set(inventory.map(row => row.getCell(5).value)).size).toBe(57);
     for (const row of inventory) {
@@ -660,8 +660,8 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
 
     const withImages = entries.filter((item) => Boolean(item.image));
     const withoutImages = entries.filter((item) => !item.image).map((item) => item.code).sort();
-    expect(withImages).toHaveLength(54);
-    expect(withoutImages).toEqual(['39720', '43124', '43125']);
+    expect(withImages).toHaveLength(57);
+    expect(withoutImages).toEqual([]);
 
     for (const item of withImages) {
       const imgFile = path.resolve('public', item.image!);
@@ -674,6 +674,8 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(resolveCatalogProductImage({ id: 'pt-078751' })).toContain('product-images/078751.jpg');
     expect(resolveCatalogProductImage({ id: 'sn-08316' })).toContain('product-images/08316.jpg');
     expect(resolveCatalogProductImage({ name: '板チョコ ミルク' })).toContain('product-images/078751.jpg');
-    expect(resolveCatalogProductImage({ productCode: '39720', name: 'ジュートミニバッグ うし柄' })).toBeUndefined();
+    expect(resolveCatalogProductImage({ productCode: '39720', name: 'ジュートミニバッグ うし柄' })).toContain('product-images/39720.jpg');
+    expect(resolveCatalogProductImage({ productCode: '43124' })).toContain('product-images/43124.jpg');
+    expect(resolveCatalogProductImage({ productCode: '43125' })).toContain('product-images/43125.jpg');
   });
 });
