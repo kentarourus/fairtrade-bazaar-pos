@@ -8,7 +8,7 @@ import type {
   SessionRole,
 } from '../types';
 import { CERTIFICATION_BADGES, getCountryPreset } from '../data/presets';
-import { resolveCatalogProductImage } from './catalogImages';
+import { hydrateProductWithCatalog, resolveCatalogProductImage } from './catalogImages';
 import { normalizeJan } from './jan';
 
 export const GAS_SCRIPT_SOURCE: string = gasScriptRaw;
@@ -75,7 +75,7 @@ export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Produc
     const badges = (raw.badges || []).filter((b): b is CertificationBadgeId =>
       VALID_BADGES.has(b)
     );
-    return {
+    return hydrateProductWithCatalog({
       id: raw.id || `sheet-${Date.now()}-${idx}`,
       jan: normalizeJan(raw.jan || ''),
       productCode: raw.productCode ? String(raw.productCode).trim() : undefined,
@@ -106,7 +106,7 @@ export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Produc
           name: raw.name,
         }),
       updatedAt: Number(raw.updatedAt) || now,
-    };
+    });
   });
 }
 

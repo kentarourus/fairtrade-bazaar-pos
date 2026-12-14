@@ -56,7 +56,12 @@ import {
   upsertSavedWorkspace,
 } from '../utils/db';
 import { getBusinessDateString } from '../utils/csv';
-import { createBazaarCatalogProducts, resolveCatalogProductImage } from '../utils/catalogImages';
+import {
+  createBazaarCatalogProducts,
+  hydrateProductWithCatalog,
+  isLegacySampleCatalog,
+  resolveCatalogProductImage,
+} from '../utils/catalogImages';
 import { findScannedProduct, normalizeJan } from '../utils/jan';
 import { playBeepError, playBeepOk, playCashRegister } from '../utils/sound';
 import { generateRoomCode, type ClientRole } from '../utils/sync';
@@ -269,12 +274,12 @@ function attachLocalImages(incoming: Product[], existing: Product[]): Product[] 
         (p.productCode ? byCode.get(p.productCode.trim()) : undefined) ??
         byName.get(p.name.trim()) ??
         resolveCatalogProductImage(p);
-      return {
+      return hydrateProductWithCatalog({
         ...p,
         imageDataUrl: img,
         pinned: p.pinned ?? localMeta?.pinned,
         offlineQuota: p.offlineQuota ?? localMeta?.quota,
-      };
+      });
     })
   );
 }
@@ -375,6 +380,7 @@ export function usePosStore(): PosStore {
         storedCashCounts,
         storedAuditLogs,
         wasInitialized,
+        r8CatalogVersion,
       ] = await Promise.all([
         dbGetAllProducts(targetWsId),
         dbGetAllSales(targetWsId),
@@ -385,14 +391,26 @@ export function usePosStore(): PosStore {
         dbGetAllCashCounts(targetWsId),
         dbGetAllAuditLogs(targetWsId),
         dbGetMeta<boolean>('initialized', targetWsId),
+        dbGetMeta<string>('r8CatalogVersion', targetWsId),
       ]);
 
+      const R8_CATALOG_VERSION = 'r8-2026-v1';
       let storedProducts = storedProductsRaw;
-      if (storedProducts.length === 0 && !wasInitialized) {
+      const shouldSeedCatalog =
+        (storedProducts.length === 0 &&
+          (!wasInitialized || (r8CatalogVersion !== R8_CATALOG_VERSION && storedSales.length === 0))) ||
+        (isLegacySampleCatalog(storedProducts) && storedSales.length === 0);
+
+      if (shouldSeedCatalog) {
         const seeded = createBazaarCatalogProducts();
         await dbPutProducts(seeded, true, targetWsId);
-        await dbSetMeta('initialized', true, targetWsId);
+        await Promise.all([
+          dbSetMeta('initialized', true, targetWsId),
+          dbSetMeta('r8CatalogVersion', R8_CATALOG_VERSION, targetWsId),
+        ]);
         storedProducts = seeded;
+      } else if (r8CatalogVersion !== R8_CATALOG_VERSION) {
+        await dbSetMeta('r8CatalogVersion', R8_CATALOG_VERSION, targetWsId);
       }
 
       // Normalize legacy session objects into the single production dataset
@@ -424,11 +442,15 @@ export function usePosStore(): PosStore {
         }
       }
 
-      const hydratedStored = storedProducts.map((p) =>
-        p.imageDataUrl
-          ? p
-          : { ...p, imageDataUrl: resolveCatalogProductImage(p) }
-      );
+      let hydratedChanged = false;
+      const hydratedStored = storedProducts.map((p) => {
+        const next = hydrateProductWithCatalog(p);
+        if (next !== p) hydratedChanged = true;
+        return next;
+      });
+      if (hydratedChanged && hydratedStored.length > 0) {
+        await dbPutProducts(hydratedStored, false, targetWsId);
+      }
       const sortedProds = sortProducts(hydratedStored);
       productsRef.current = sortedProds;
       salesRef.current = storedSales;
@@ -1873,12 +1895,15 @@ export function usePosStore(): PosStore {
           dbGetSettings(targetWsId),
         ]);
 
-      let initialProducts = existingProducts.map((p) =>
-        p.imageDataUrl ? p : { ...p, imageDataUrl: resolveCatalogProductImage(p) }
-      );
-      if (initialProducts.length === 0) {
+      let initialProducts = existingProducts.map((p) => hydrateProductWithCatalog(p));
+      if (
+        initialProducts.length === 0 ||
+        (isLegacySampleCatalog(initialProducts) && existingSales.length === 0)
+      ) {
         initialProducts = createBazaarCatalogProducts();
         await dbPutProducts(initialProducts, true, targetWsId);
+      } else if (initialProducts.some((p, i) => p !== existingProducts[i])) {
+        await dbPutProducts(initialProducts, false, targetWsId);
       }
 
       const finalDocUrl =

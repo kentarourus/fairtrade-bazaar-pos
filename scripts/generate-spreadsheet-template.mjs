@@ -91,7 +91,7 @@ async function generateTemplate() {
     [
       '初回準備②',
       'シフト表・商品マスタを入力',
-      'シフト表の担当者と日付、予備レジC2、精算表A15:A18を確認。商品57種のG列は上代、シャプラニールのH列は暫定8掛け。JANは空欄。U列に返品数を入力するとV列に原価換算額を表示。',
+      'シフト表の担当者と日付、予備レジC2、精算表A15:A18を確認。商品57種のG列は上代、シャプラニールのH列は暫定8掛け、生産国・種類・ストーリー・商品画像・確認済JANまで登録済みです。U列に返品数を入力するとV列に原価換算額を表示。',
     ],
     [
       '初回準備③',
@@ -819,10 +819,24 @@ async function generateTemplate() {
     pSheet.getColumn(i + 1).width = w;
   });
 
-  const sampleProducts = catalog.map(({ company, group, name, code, price, cost, stock }) => [
-    company, group, name, '', code, '', price, cost, stock, '', '', '', '',
-    `${company === 'People Tree' ? 'pt' : 'sn'}-${code}`,
-  ]);
+  const sampleProducts = catalog.map(
+    ({ company, group, name, variant, code, jan, price, cost, stock, countryName, region, story, badges }) => [
+      company,
+      group,
+      name,
+      variant || '',
+      code,
+      jan || '',
+      price,
+      cost,
+      stock,
+      countryName || '',
+      region || '',
+      story || '',
+      Array.isArray(badges) ? badges.join('|') : '',
+      `${company === 'People Tree' ? 'pt' : 'sn'}-${code}`,
+    ]
+  );
 
   sampleProducts.forEach((p, idx) => {
     const rNum = idx + 2;

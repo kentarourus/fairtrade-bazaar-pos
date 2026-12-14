@@ -32,6 +32,7 @@ export const COUNTRY_PRESETS: CountryPreset[] = [
   { code: 'ET', name: 'エチオピア', region: '東アフリカ', flag: '🇪🇹', accent: '#2F6F4E' },
   { code: 'KE', name: 'ケニア', region: '東アフリカ', flag: '🇰🇪', accent: '#9B2D20' },
   { code: 'TZ', name: 'タンザニア', region: '東アフリカ', flag: '🇹🇿', accent: '#1E7B85' },
+  { code: 'MG', name: 'マダガスカル', region: '東アフリカ', flag: '🇲🇬', accent: '#2E7D5B' },
   { code: 'TL', name: '東ティモール', region: '東南アジア', flag: '🇹🇱', accent: '#B83B2A' },
   { code: 'ID', name: 'インドネシア', region: '東南アジア', flag: '🇮🇩', accent: '#C04438' },
   { code: 'BR', name: 'ブラジル', region: '南アメリカ', flag: '🇧🇷', accent: '#257942' },

@@ -11,8 +11,10 @@ import {
   dbGetAllSales,
   dbPutProducts,
   dbRestoreBackupAtomic,
+  dbSetMeta,
   getPreRestoreSnapshot,
 } from '../src/utils/db';
+import { createSampleProducts } from '../src/data/presets';
 import {
   parseProductsCsvWithReport,
   validateBackupJson,
@@ -355,6 +357,35 @@ it('単一データ運用：初回起動で2026バザー57商品を読み込み�
     expect(unlock.ok).toBe(true);
     await vi.waitFor(() => expect(store!.sessionUnlocked).toBe(true));
     expect(store!.workspaceId).toBe('default');
+  } finally {
+    root.unmount();
+  }
+});
+
+it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品（確認済JAN・産地・写真付）へ移行される', async () => {
+  const legacySamples = createSampleProducts();
+  await dbPutProducts(legacySamples, true, 'default');
+  await dbSetMeta('initialized', true, 'default');
+  await dbSetMeta('r8CatalogVersion', '', 'default');
+
+  const root = createRoot(document.createElement('div'));
+  let store: ReturnType<typeof usePosStore> | null = null;
+  function Harness() {
+    store = usePosStore();
+    return null;
+  }
+  root.render(createElement(Harness));
+  try {
+    await vi.waitFor(() => expect(store?.loaded).toBe(true));
+    expect(store!.products).toHaveLength(57);
+    const orange = store!.products.find((p) => p.productCode === '078755');
+    const matcha = store!.products.find((p) => p.productCode === '078760');
+    expect(orange?.jan).toBe('4524295002205');
+    expect(matcha?.jan).toBe('4524295004032');
+    expect(orange?.countryName).toBe('スイス（加工）');
+    expect(orange?.variant).toBe('オレンジ');
+    expect(store!.products.every((p) => p.variant.length > 0 && p.countryName !== '世界の生産地')).toBe(true);
+    expect(store!.products.filter((p) => Boolean(p.imageDataUrl))).toHaveLength(54);
   } finally {
     root.unmount();
   }
