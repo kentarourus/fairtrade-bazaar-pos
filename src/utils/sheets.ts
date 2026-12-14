@@ -8,6 +8,7 @@ import type {
   SessionRole,
 } from '../types';
 import { CERTIFICATION_BADGES, getCountryPreset } from '../data/presets';
+import { resolveCatalogProductImage } from './catalogImages';
 import { normalizeJan } from './jan';
 
 export const GAS_SCRIPT_SOURCE: string = gasScriptRaw;
@@ -97,6 +98,13 @@ export function normalizeSheetProducts(rawList: Array<Partial<Product>>): Produc
         raw.story ||
         `${countryName}の生産者さんが丁寧に作ったフェアトレード商品です。`,
       badges: badges.length > 0 ? badges : ['fairtrade'],
+      imageDataUrl:
+        raw.imageDataUrl ||
+        resolveCatalogProductImage({
+          id: raw.id,
+          productCode: raw.productCode ? String(raw.productCode).trim() : undefined,
+          name: raw.name,
+        }),
       updatedAt: Number(raw.updatedAt) || now,
     };
   });

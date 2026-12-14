@@ -48,3 +48,15 @@ export function formatJanDisplay(code: string): string {
   }
   return clean;
 }
+
+export function findScannedProduct<T extends { jan: string; productCode?: string }>(products: T[], raw: string): T | undefined {
+  const digits = normalizeJan(raw);
+  const exact = products.find(p =>
+    (digits && normalizeJan(p.jan) === digits) ||
+    (p.productCode && (p.productCode.trim() === raw || (digits && normalizeJan(p.productCode) === digits)))
+  );
+  if (exact || !/^\d+$/.test(raw.normalize('NFKC'))) return exact;
+  const aliases = products.filter(p => p.productCode && /^\d+$/.test(p.productCode) &&
+    p.productCode.replace(/^0+(?=\d)/, '') === digits.replace(/^0+(?=\d)/, ''));
+  return aliases.length === 1 ? aliases[0] : undefined;
+}

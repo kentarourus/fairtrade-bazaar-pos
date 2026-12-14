@@ -896,7 +896,7 @@ export function SessionGateView({
 
                       {showGasHelp && (
                         <ol className="space-y-1 rounded-lg border border-emerald-200 bg-white p-3 text-[11px] leading-relaxed text-slate-700">
-                          <li>1. 上の「雛形(.xlsx)」をダウンロードして Google ドライブへアップロードし、「Googleスプレッドシートで開く」（シフト表・全体収支・予備手入力レジ付きの9シート統合版）</li>
+                          <li>1. 上の「雛形(.xlsx)」をダウンロードして Google ドライブへアップロードし、「Googleスプレッドシートで開く」（シフト表・全体収支・予備手入力レジ付きの10シート統合版）</li>
                           <li>2. 「拡張機能 → Apps Script」を開き、「GASコピー」でコードを貼り付けて保存</li>
                           <li>3. 「プロジェクトの設定 → スクリプト プロパティ」に <code className="rounded bg-slate-100 px-1 font-bold">POS_WRITE_KEY</code> を追加して長いランダム値を保存</li>
                           <li>4. 「デプロイ → 新しいデプロイ（ウェブアプリ / アクセスできるユーザー: 全員）」で発行されたURLを上欄に貼り付け</li>

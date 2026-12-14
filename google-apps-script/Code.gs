@@ -379,6 +379,9 @@ function onEdit(e) {
     if (sheetName === SHEET_MANUAL_REG) {
       normalizeEditedDates_(e.range, 3, 2, 2);
       normalizeEditedDates_(e.range, 2, 6, 105);
+      if (e.range.getLastRow() >= 6 && sheet.getRange(5, 9).getValue() === '品番・数量') {
+        previewManualRows_(sheet, Math.max(6, row), Math.min(105, e.range.getLastRow()));
+      }
       return;
     }
     if (sheetName === '全体収支・精算まとめ') {
@@ -1678,6 +1681,67 @@ function readShiftOperatorsFromSheet_(ss) {
   return result;
 }
 
+function parseManualBasket_(row, shortcuts, products) {
+  const signature = row.slice(3, 9).concat(row[11]).join('|');
+  const quantities = new Map();
+  function add(code, quantity) {
+    const digits = String(code).replace(/^0+(?=\d)/, '');
+    const matches = products.filter(p => p.productCode && String(p.productCode).replace(/^0+(?=\d)/, '') === digits);
+    if (matches.length !== 1) throw new Error((matches.length ? '重複品番 ' : '未登録番号 ') + code);
+    const product = matches[0];
+    const count = (quantities.get(product) || 0) + quantity;
+    if (!Number.isSafeInteger(count) || quantity < 1 || !Number.isSafeInteger(count * product.price)) throw new Error('数量を確認 ' + code);
+    quantities.set(product, count);
+  }
+  shortcuts.forEach((code, i) => {
+    const value = row[3 + i];
+    if (value === '' || value === 0) return;
+    if (!/^\d+$/.test(String(value))) throw new Error('個数は整数で入力');
+    add(code, Number(value));
+  });
+  const text = String(row[8]).normalize('NFKC').trim().replace(/\s*[*×xX]\s*/g, '*');
+  if (text) {
+    for (const token of text.split(/\s*[,、]\s*|\s+/)) {
+      const match = /^(\d+)(?:\*(\d+))?$/.exec(token);
+      if (!match) throw new Error('品番・数量を確認 ' + token);
+      add(match[1], Number(match[2] || 1));
+    }
+  }
+  const other = row[11];
+  if (other !== '' && (!Number.isSafeInteger(other) || other < 0)) throw new Error('その他金額を確認');
+  const lines = Array.from(quantities, ([product, quantity]) => ({ product, quantity }));
+  const subtotal = lines.reduce((sum, line) => sum + line.product.price * line.quantity, 0);
+  if (!Number.isSafeInteger(subtotal + Number(other))) throw new Error('合計金額を確認');
+  return { lines, subtotal, signature };
+}
+
+function previewManualRows_(sheet, first, last) {
+  if (first > last) return;
+  const products = readProductsFromSheet_(sheet.getParent());
+  const shortcuts = sheet.getRange(4, 4, 1, 5).getValues()[0];
+  const rows = sheet.getRange(first, 1, last - first + 1, 18).getValues();
+  rows.forEach((row, i) => {
+    if (row[16] === '取込済') return;
+    const line = first + i;
+    let detail = '', count = '', amount = '', signature = '';
+    try {
+      const basket = parseManualBasket_(row, shortcuts, products);
+      if (basket.lines.length || row[11] > 0) {
+        detail = basket.lines.map(({product, quantity}) =>
+          (quantity > product.stock ? '⚠ 在庫超過 ' : '') + product.name + ' ×' + quantity + '  ¥' + product.price * quantity
+        ).join('\n');
+        count = basket.lines.reduce((sum, item) => sum + item.quantity, 0);
+        amount = basket.subtotal;
+        signature = basket.signature;
+      }
+    } catch (error) {
+      detail = '⚠ ' + error.message;
+    }
+    sheet.getRange(line, 10, 1, 2).setValues([[detail, count]]);
+    sheet.getRange(line, 16, 1, 3).setValues([[amount, '', signature]]);
+  });
+}
+
 function importManualRegister_(ss) {
   const sheet = ss.getSheetByName(SHEET_MANUAL_REG);
   if (!sheet) {
@@ -1703,6 +1767,7 @@ function importManualRegister_(ss) {
   const lastCol = Math.max(17, sheet.getLastColumn());
   const defaultDate = normalizeBusinessDate_(sheet.getRange(2, 3).getValue()) || normalizeBusinessDate_(formatDateTime_(Date.now()).slice(0, 10));
 
+  const multiCode = sheet.getRange(5, 9).getValue() === '品番・数量';
   const ptDefaultPrices = [534, 972, 560, 1188, 259];
   const priceRow = sheet.getRange(4, 4, 1, 5).getValues()[0];
   const ptPrices = priceRow.map(function (v, idx) {
@@ -1726,12 +1791,27 @@ function importManualRegister_(ss) {
     const rNum = 6 + i;
     const row = rows[i];
     const importedStatus = String(row[16] || '').trim();
-    if (importedStatus && importedStatus !== '⚠️未登録番号あり') continue;
+    if (importedStatus && !importedStatus.startsWith('⚠')) continue;
+    let basket;
+    if (multiCode) {
+      try {
+        basket = parseManualBasket_(row, priceRow, existingProducts);
+        if (!basket.lines.length && !row[11]) continue;
+        if (row[17] !== basket.signature || row[15] !== basket.subtotal) throw new Error('明細を再確認');
+        if (row[13] !== '' && (!Number.isSafeInteger(row[13]) || row[13] < basket.subtotal + Number(row[11]))) {
+          throw new Error('預り金を確認');
+        }
+      } catch (error) {
+        sheet.getRange(rNum, 17).setValue('⚠ ' + error.message);
+        skippedCount++;
+        continue;
+      }
+    }
 
-    const qtys = [0, 1, 2, 3, 4].map(function (idx) {
+    const qtys = multiCode ? [] : [0, 1, 2, 3, 4].map(function (idx) {
       return Math.max(0, Math.round(parseNumber_(row[3 + idx])));
     });
-    const codes = [8, 9, 10]
+    const codes = multiCode ? basket.lines.map(line => line.product.productCode) : [8, 9, 10]
       .map(function (cIdx) {
         return String(row[cIdx] ?? '').trim();
       })
@@ -1773,8 +1853,9 @@ function importManualRegister_(ss) {
       });
     });
 
-    codes.forEach(function (code) {
+    codes.forEach(function (code, index) {
       const matched = byProductCode[code];
+      const quantity = multiCode ? basket.lines[index].quantity : 1;
       items.push({
         productId: matched.id,
         jan: matched.jan || '',
@@ -1784,8 +1865,8 @@ function importManualRegister_(ss) {
         variant: matched.variant || '',
         name: matched.name,
         price: matched.price,
-        quantity: 1,
-        subtotal: matched.price,
+        quantity: quantity,
+        subtotal: matched.price * quantity,
         countryName: matched.countryName || '',
         category: matched.group,
       });

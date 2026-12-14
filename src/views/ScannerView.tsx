@@ -580,7 +580,7 @@ export function ScannerView({
                 inputMode="numeric"
                 value={manualJan}
                 onChange={(e) => setManualJan(e.target.value)}
-                placeholder="読めない場合はJAN番号を手入力..."
+                placeholder="読めない場合はJAN・商品番号を手入力..."
                 className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-3 font-mono text-sm text-white placeholder:text-slate-500 outline-none focus:border-emerald-500"
               />
               <button

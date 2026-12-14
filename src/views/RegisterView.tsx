@@ -38,7 +38,7 @@ import { BarcodeScanner } from '../components/BarcodeScanner';
 import { PairingModal } from '../components/PairingModal';
 import { CountryTag } from '../components/ProductBadges';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
-import { normalizeJan } from '../utils/jan';
+import { findScannedProduct, normalizeJan } from '../utils/jan';
 import { unlockAudio } from '../utils/sound';
 
 interface RegisterViewProps {
@@ -199,13 +199,7 @@ export function RegisterView({
     if (!raw) return;
 
     const cleanDigits = normalizeJan(raw);
-    const exactMatch = store.products.find(
-      (p) =>
-        (cleanDigits.length > 0 && normalizeJan(p.jan) === cleanDigits) ||
-        (p.productCode &&
-          (p.productCode.trim() === raw ||
-            (cleanDigits.length > 0 && normalizeJan(p.productCode) === cleanDigits)))
-    );
+    const exactMatch = findScannedProduct(store.products, raw);
     if (exactMatch) {
       const fb = store.addProductById(exactMatch.id, { playSound: true });
       triggerFlash(fb.status);
@@ -729,12 +723,12 @@ export function RegisterView({
                     }}
                     className="flex flex-1 flex-col text-left active:scale-[0.98]"
                   >
-                    <div className="relative h-24 w-full overflow-hidden border-b border-slate-200 bg-slate-100">
+                    <div className="relative h-24 w-full overflow-hidden border-b border-slate-200 bg-white">
                       {p.imageDataUrl ? (
                         <img
                           src={p.imageDataUrl}
                           alt={p.name}
-                          className={`h-full w-full object-cover ${blocked ? 'grayscale' : ''}`}
+                          className={`h-full w-full bg-white object-contain p-1 ${blocked ? 'grayscale' : ''}`}
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-xs font-bold text-slate-400">

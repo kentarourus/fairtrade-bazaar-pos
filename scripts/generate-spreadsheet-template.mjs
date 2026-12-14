@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import JsBarcode from 'jsbarcode';
+import { PNG } from 'pngjs';
 import ExcelJS from 'exceljs';
 
+const catalog = JSON.parse(fs.readFileSync('src/data/bazaar.json', 'utf8'));
 const HEADER_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
 const HEADER_FONT = { name: 'Yu Gothic', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
 const EMERALD_HEADER_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
@@ -72,7 +75,7 @@ async function generateTemplate() {
     { width: 76 },
   ];
   guide.mergeCells('A1:C1');
-  guide.getCell('A1').value = 'フェアトレードバザー 運営・POS連携用 スプレッドシート雛形（9シート統合版）';
+  guide.getCell('A1').value = 'フェアトレードバザー 運営・POS連携用 スプレッドシート雛形（10シート統合版）';
   guide.getCell('A1').fill = HEADER_FILL;
   guide.getCell('A1').font = { name: 'Yu Gothic', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
   guide.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -83,12 +86,12 @@ async function generateTemplate() {
     [
       '初回準備①',
       'Googleスプレッドシートへ変換',
-      'この .xlsx ファイルを Googleドライブにアップロードし、「Googleスプレッドシートで開く」→「ファイル → Googleスプレッドシートとして保存」を実行します。',
+      '対象の空のGoogleスプレッドシートで「ファイル → インポート → アップロード → スプレッドシートを置換」。既存データがある場合は先にコピーを保存。',
     ],
     [
       '初回準備②',
       'シフト表・商品マスタを入力',
-      '「シフト表」タブにボランティアの4桁番号と氏名を入力し、「商品マスタ・在庫」タブに当日の商品・JAN・商品番号・単価・初期在庫・残り在庫を入力します（氏名欄の名前はPOSアプリの担当者リストへ自動連携されます）。',
+      'シフト表の担当者と日付、予備レジC2、精算表A15:A18を確認。商品57種のG列は上代、シャプラニールのH列は暫定8掛け。JANは空欄。U列に返品数を入力するとV列に原価換算額を表示。',
     ],
     [
       '初回準備③',
@@ -113,7 +116,7 @@ async function generateTemplate() {
     [
       '緊急時・予備',
       'PC手入力レジの活用＆履歴取込',
-      '端末バッテリー切れ等でタブレットが使えない時は「手入力レジ（予備・PC用）」タブでレジ計算（自動価格参照・お釣り計算）が可能です。復旧後、上部メニュー「🛒 フェアトレードPOS → 予備の手入力レジ（未取込分）を売上履歴へ反映」を押すと統合されます。Q列に未登録番号の警告が出た行は、番号を直して再度取り込んでください。',
+      'Code.gs 保存後、予備レジI列に例「39147*2,15123,39100」。D～H列は板チョコ5種類の数量用。同じ商品を両方に入れると加算。J列の明細とM列の合計を確認し、N列に預り金を入力。POSメニューから一括取込。警告行は入力を直して再取込。',
     ],
   ];
 
@@ -136,7 +139,7 @@ async function generateTemplate() {
     });
   });
 
-  // 全9シート役割一覧
+  // 全10シート役割一覧
   guide.mergeCells('A13:C13');
   guide.getCell('A13').value = '収録シート一覧（入力担当・自動更新の区分）';
   guide.getCell('A13').fill = INDIGO_HEADER_FILL;
@@ -149,11 +152,12 @@ async function generateTemplate() {
     ['シフト表', '人間が入力', '事前準備＋3日間のシフト枠（4桁番号＋氏名）。右側に時間帯別人数カウンターがあり、記入された氏名はPOS担当者欄へ自動反映されます。'],
     ['全体収支・精算まとめ', '数式自動（＋金種入力）', '予定総額・実売上（POS＋予備手入力未取込分）・達成率・団体別精算・日別比較・1円〜1万円金種突合を1画面で一覧できます。'],
     ['商品マスタ・在庫', '人間編集＋POS双方向同期', '商品別の単価・初期在庫・予定総額・残り在庫・販売数・売上金額を管理。シート上での行追加や単価/在庫修正も15秒以内にPOSへ反映されます。'],
-    ['グループ別集計', '数式自動（GAS再整理も可）', '板チョコ・フィリング・ミニチョコセット・シャプラニール雑貨等のグループ別集計と消化率を表示します。'],
+    ['グループ別集計', '数式自動（GAS再整理も可）', '板チョコ・フィリング・ようかん・シャプラニール雑貨等のグループ別集計と消化率を表示します。'],
     ['売上履歴', 'POSが自動追記', '会計完了・取消済の明細ログをリアルタイム追記します。数式で集計元になっているため手動で削除しないでください。'],
     ['日別売上サマリー', 'GASが自動再計算', '開催日ごとの完了件数・販売点数・売上合計・会社別内訳を自動出力します。'],
     ['現金点検（金種表）', 'POS締めが自動追記', 'レジ締め画面から送信された金種別カウントと過不足額の履歴ログを蓄積します。'],
     ['手入力レジ（予備・PC用）', '緊急時の人間入力', '1行1会計で数量やシャプラニール商品番号を入れるだけで単価を自動参照し、合計とお釣りを自動計算します。'],
+    ['バーコード一覧', '印刷用', '店内用の商品番号を印刷して読み取ります。品番を変更したときはバーコードの再発行が必要です。'],
   ];
 
   sheetDirectory.forEach((rowVals, idx) => {
@@ -435,7 +439,7 @@ async function generateTemplate() {
   for (let c = 1; c <= 4; c++) summary.getCell(3, c).border = THIN_BORDER;
 
   const kpiRows = [
-    ['予定販売総額（初期在庫×単価）', { formula: "SUM('商品マスタ・在庫'!$J$2:$J$500)", result: 0 }, '円', '納品全数が定価で売れた場合の合計', '¥#,##0'],
+    ['予定販売総額（初期在庫×単価）', { formula: "SUM('商品マスタ・在庫'!$J$2:$J$500)", result: catalog.reduce((sum, p) => sum + p.price * p.stock, 0) }, '円', '納品全数が定価で売れた場合の合計', '¥#,##0'],
     ['① POS実売上合計（売上履歴）', { formula: `SUMIFS('売上履歴'!$O$2:$O$5000,'売上履歴'!$F$2:$F$5000,"売上完了")`, result: 0 }, '円', '手入力取込分を含む完了明細の小計', '¥#,##0'],
     ['② 予備・手入力レジ（未取込分）', { formula: `SUMIFS('手入力レジ（予備・PC用）'!$M$6:$M$105,'手入力レジ（予備・PC用）'!$Q$6:$Q$105,"")`, result: 0 }, '円', 'GAS取込済行は二重計上を自動除外', '¥#,##0'],
     ['実売上 総合計（①＋②）', { formula: 'B5+B6', result: 0 }, '円', 'バザー全体の確定売上金額', '¥#,##0'],
@@ -781,7 +785,7 @@ async function generateTemplate() {
   orgTotalRow.getCell(9).numFmt = '0.0%';
 
   // ============================================================
-  // 4. 商品マスタ・在庫 (19列構成 + 2025年実績価格・シャプラニール品番対応)
+  // 4. 商品マスタ・在庫 (23列構成)
   // ============================================================
   const pSheet = wb.addWorksheet('商品マスタ・在庫', {
     properties: { tabColor: { argb: 'FF0F172A' } },
@@ -805,42 +809,20 @@ async function generateTemplate() {
     'ストーリー',
     '認証ラベル',
     '最終更新',
-    '商品ID',
+    '商品ID', '賞味期限／ロット', '返品数', '返品額（原価）', '商品画像',
   ];
   pSheet.addRow(pHeaders);
   styleHeader(pSheet, pHeaders.length);
 
-  const pWidths = [15, 22, 32, 24, 11, 16, 10, 10, 10, 12, 10, 10, 12, 14, 13, 38, 22, 14, 18];
+  const pWidths = [18, 24, 56, 16, 14, 16, 10, 10, 10, 12, 10, 10, 12, 14, 13, 38, 22, 14, 18, 23, 12, 19, 14];
   pWidths.forEach((w, i) => {
     pSheet.getColumn(i + 1).width = w;
   });
 
-  const sampleProducts = [
-    // --- People Tree（2025年実績単価ベース・種類別管理） ---
-    ['People Tree', 'チョコ・板チョコ', '板チョコ（抹茶ホワイト・ライスキノアパフ）', '抹茶ホワイト・ライスキノアパフ', '', '4524295004032', 534, 360, 20, 'スイス・ボリビア', '欧州・南米', '九州産抹茶を練りこんだホワイトチョコに、香ばしいサクサクパフのアクセント。', 'fairtrade|organic', 'pt-bar-matcha'],
-    ['People Tree', 'チョコ・板チョコ', '板チョコ（オーガニック オレンジ）', 'オーガニック オレンジ', '', '4524295002205', 534, 360, 20, 'スイス・ペルー', '欧州・南米', '甘酸っぱいオレンジの香りと、黒糖ミルクチョコのまろやかさがマッチ。', 'fairtrade|organic', 'pt-bar-orange'],
-    ['People Tree', 'チョコ・板チョコ', '板チョコ（ミルク）', 'ミルク', '', '', 534, 360, 30, 'ボリビア・ペルー', '南アメリカ', '一番人気の黒糖ミルクチョコレート。やさしい甘さが広がります。', 'fairtrade|organic', 'pt-bar-milk'],
-    ['People Tree', 'チョコ・板チョコ', '板チョコ（ヘーゼルナッツ）', 'ヘーゼルナッツ', '', '', 534, 360, 25, 'ボリビア', '南アメリカ', '香ばしくローストした刻みヘーゼルナッツがたっぷり入った定番フレーバー。', 'fairtrade|organic', 'pt-bar-hazelnut'],
-    ['People Tree', 'チョコ・フィリング', 'フィリング（プラリネ）', 'プラリネ', '', '', 972, 660, 5, 'ボリビア', '南アメリカ', 'ヘーゼルナッツの濃厚なプラリネクリームを包み込んだ贅沢な1枚。', 'fairtrade|organic|direct_trade', 'pt-fill-praline'],
-    ['People Tree', 'チョコ・フィリング', 'フィリング（ラム）', 'ラム', '', '', 972, 660, 4, 'ペルー', '南アメリカ', '芳醇なラム酒クリームを閉じ込めた特別感のあるフィリングタイプ。', 'fairtrade|organic', 'pt-fill-rum'],
-    ['People Tree', 'チョコ・ミニチョコセット', 'ミニチョコセット（定番アソート）', '定番アソート', '', '', 560, 380, 10, 'ボリビア', '南アメリカ', 'いろいろな味を食べやすいミニサイズで楽しめる人気プチギフトセット。', 'fairtrade|organic', 'pt-set-standard'],
-    ['People Tree', 'チョコ・ミニチョコセット', 'ミニチョコセット（フルーツ＆ナッツ）', 'フルーツ＆ナッツ', '', '', 560, 380, 5, 'ペルー', '南アメリカ', 'レーズンやオレンジ、ナッツ系の味わいを集めたアソートセット。', 'fairtrade|organic', 'pt-set-fruit'],
-    ['People Tree', 'コーヒー・紅茶', 'フェアトレードコーヒー ラオス 160g', 'ラオス 160g', '', '', 1188, 810, 3, 'ラオス', '東南アジア', 'ラオス南部の高原で森林と共生しながら無農薬栽培された豊かな香りのコーヒー豆。', 'fairtrade|organic|eco_friendly', 'pt-coffee-laos'],
-    ['People Tree', 'ドライマンゴー・食品', 'フェアトレード ドライマンゴー', 'プチパック', '', '', 259, 175, 20, 'フィリピン', '東南アジア', 'フィリピン産完熟マンゴーの甘み凝縮。現地スタッフの雇用と進学支援に役立ちます。', 'fairtrade|direct_trade|additive_free', 'pt-mango-ph'],
-    // --- シャプラニール（2025年実績「商品表」の品番・単価） ---
-    ['シャプラニール', 'ジュートバッグ', 'ジュートバッグ（ねこ）', 'ねこ', '8303', '', 1300, 880, 1, 'バングラデシュ', '南アジア', '環境にやさしい天然ジュート素材を女性職人が丁寧に編み上げたバッグ。', 'women_empowerment|handmade|eco_friendly', 'sn-8303'],
-    ['シャプラニール', 'ジュートバッグ', 'ジュートミニバッグ（ねこ）', 'ねこ（ミニ）', '8316', '', 980, 660, 1, 'バングラデシュ', '南アジア', 'ちょっとしたお出かけやランチバッグにぴったりなジュート製ミニバッグ。', 'women_empowerment|handmade|eco_friendly', 'sn-8316'],
-    ['シャプラニール', '布小物・ポーチ', 'リユース布のミニポーチ', 'アソート柄', '39037', '', 1600, 1080, 2, 'バングラデシュ', '南アジア', '古布サリーを再利用し、一針一針刺し子で仕上げた世界に一つのミニポーチ。', 'women_empowerment|handmade|eco_friendly', 'sn-39037'],
-    ['シャプラニール', '布小物・ポーチ', '手織布の小銭入れ', '手織布', '39086', '', 980, 660, 2, 'バングラデシュ', '南アジア', 'あたたかい風合いの手織布を使った軽量で丈夫なコインケース。', 'women_empowerment|handmade', 'sn-39086'],
-    ['シャプラニール', '布小物・ポーチ', 'リユースサリー きんちゃく', 'アソート柄', '39093', '', 950, 640, 2, 'バングラデシュ', '南アジア', 'カラフルなリユースサリー生地で作られた華やかな巾着袋。', 'women_empowerment|handmade|eco_friendly', 'sn-39093'],
-    ['シャプラニール', 'フェルト雑貨', 'フェルトのイエティポーチ（ブルー）', 'ブルー', '39141', '', 1700, 1150, 1, 'ネパール', '南アジア', 'ネパールの女性職人が羊毛を手で丸めてフェルト化した愛らしいポーチ。', 'women_empowerment|handmade', 'sn-39141'],
-    ['シャプラニール', '布小物・ポーチ', '手織布のペンケース（ねこ）', 'ねこ', '9320', '', 1800, 1220, 1, 'バングラデシュ', '南アジア', 'ネコのモチーフが可愛い、手織布の温もりあるペンケース。', 'women_empowerment|handmade', 'sn-9320'],
-    ['シャプラニール', 'オーナメント・カード', 'ロクタの手すき紙 イエティの一筆箋', 'イエティ', '39151', '', 880, 590, 1, 'ネパール', '南アジア', 'ネパール伝統の森林保護紙「ロクタ紙」で作られたやさしい手触りの一筆箋。', 'handmade|eco_friendly', 'sn-39151'],
-    ['シャプラニール', 'オーナメント・カード', 'クリスマスカード ツリー（緑）', 'ツリー 緑', '10104', '', 400, 270, 1, 'バングラデシュ', '南アジア', '農村の女性たちが手漉き紙と自然素材で手作りしたクリスマスカード。', 'women_empowerment|handmade', 'sn-10104'],
-    ['シャプラニール', 'オーナメント・カード', 'エンジェル S', 'ホワイト S', '15003', '', 150, 100, 2, 'ネパール', '南アジア', '小さな贈り物にも喜ばれるハンドメイドのオーナメント・マスコット。', 'women_empowerment|handmade', 'sn-15003'],
-    ['シャプラニール', 'フェルト雑貨', 'フェルトマスコット（イエティ 白）', 'イエティ 白', '15123', '', 1000, 680, 4, 'ネパール', '南アジア', '昨年のバザーでも大人気だった手作りイエティのマスコット。', 'women_empowerment|handmade', 'sn-15123'],
-    ['シャプラニール', 'フェルト雑貨', 'フェルトのマスコット（ひつじ）', 'ひつじ', '39100', '', 1100, 740, 2, 'ネパール', '南アジア', 'ふわふわ羊毛の温もりが伝わるひつじのフェルトマスコット。', 'women_empowerment|handmade', 'sn-39100'],
-  ];
+  const sampleProducts = catalog.map(({ company, group, name, code, price, cost, stock }) => [
+    company, group, name, '', code, '', price, cost, stock, '', '', '', '',
+    `${company === 'People Tree' ? 'pt' : 'sn'}-${code}`,
+  ]);
 
   sampleProducts.forEach((p, idx) => {
     const rNum = idx + 2;
@@ -866,19 +848,25 @@ async function generateTemplate() {
       p[12], // Q: 認証ラベル
       '', // R: 最終更新
       p[13], // S: 商品ID
+      catalog[idx].lot, '', { formula: `IF(U${rNum}="","",U${rNum}*H${rNum})` },
+      catalog[idx].image
+        ? { formula: `IMAGE("https://kentarourus.github.io/fairtrade-bazaar-pos/${catalog[idx].image}")` }
+        : '', // W: 商品画像
     ]);
-    row.height = 23;
+    row.height = 46;
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
       cell.font = BASE_FONT;
       cell.border = THIN_BORDER;
-      cell.alignment = { vertical: 'middle' };
+      cell.alignment = colNumber === 23 ? { vertical: 'middle', horizontal: 'center' } : { vertical: 'middle' };
+      if (colNumber === 21 || colNumber === 7) cell.fill = SOFT_YELLOW_FILL;
+      if (colNumber === 22) cell.numFmt = '¥#,##0';
       if (colNumber === 5 || colNumber === 6) cell.numFmt = '@';
       if ([7, 8, 10, 13].includes(colNumber)) cell.numFmt = '¥#,##0';
       if ([9, 11, 12].includes(colNumber)) cell.numFmt = '#,##0';
     });
   });
 
-  // 追加入力行（行 24..120）：数式は入れず書式のみ設定（GAS getLastRow() が正しく末尾を検出できるようにするため）
+  // 追加入力行（空行）：数式は入れず書式のみ設定（GAS getLastRow() が正しく末尾を検出できるようにするため）
   for (let r = sampleProducts.length + 2; r <= 120; r++) {
     pSheet.getCell(r, 5).numFmt = '@';
     pSheet.getCell(r, 6).numFmt = '@';
@@ -937,17 +925,9 @@ async function generateTemplate() {
     gSheet.getColumn(i + 1).width = w;
   });
 
-  const sampleGroups = [
-    ['People Tree', 'チョコ・板チョコ'],
-    ['People Tree', 'チョコ・フィリング'],
-    ['People Tree', 'チョコ・ミニチョコセット'],
-    ['People Tree', 'コーヒー・紅茶'],
-    ['People Tree', 'ドライマンゴー・食品'],
-    ['シャプラニール', 'ジュートバッグ'],
-    ['シャプラニール', '布小物・ポーチ'],
-    ['シャプラニール', 'フェルト雑貨'],
-    ['シャプラニール', 'オーナメント・カード'],
-  ];
+  const sampleGroups = Array.from(new Map(catalog.map(({ company, group }) =>
+    [`${company}/${group}`, [company, group]]
+  )).values());
 
   sampleGroups.forEach(([comp, grp], idx) => {
     const rNum = idx + 2;
@@ -1089,25 +1069,19 @@ async function generateTemplate() {
     { width: 6 },  // A: No.
     { width: 13 }, // B: 開催日
     { width: 14 }, // C: 担当者
-    { width: 10 }, // D: 板チョコ
-    { width: 10 }, // E: フィリング
-    { width: 11 }, // F: ミニチョコ
-    { width: 10 }, // G: コーヒー
-    { width: 10 }, // H: マンゴー
-    { width: 11 }, // I: 商品番号①
-    { width: 11 }, // J: 商品番号②
-    { width: 11 }, // K: 商品番号③
+    ...Array.from({ length: 5 }, () => ({ width: 15 })),
+    { width: 32 }, { width: 52 }, { width: 9 },
     { width: 11 }, // L: その他金額
     { width: 15 }, // M: お会計合計
     { width: 14 }, // N: お預かり
     { width: 16 }, // O: お釣り
-    { width: 32 }, // P: 商品番号の品名確認
-    { width: 13 }, // Q: POS取込状態
+    { width: 15 }, // P: 商品小計
+    { width: 25 }, // Q: POS取込状態
   ];
 
   mSheet.mergeCells('A1:Q1');
   mSheet.getCell('A1').value =
-    '手入力レジ（予備・PC用）― 通信障害・バッテリー切れ時のバックアップ会計（People Tree数量 / シャプラニール商品番号を入れると自動計算）';
+    '手入力レジ（予備・PC用）― Googleスプレッドシート・オンライン用（黄色の欄に入力）';
   mSheet.getCell('A1').fill = ROSE_HEADER_FILL;
   mSheet.getCell('A1').font = HEADER_FONT;
   mSheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -1119,7 +1093,7 @@ async function generateTemplate() {
   mSheet.getCell('B2').value = '既定開催日';
   mSheet.getCell('C2').numFmt = '@';
   mSheet.getCell('C2').value = '2026-12-18';
-  mSheet.getCell('D2').value = '（B列が空欄の行はこの日付として集計されます）';
+  mSheet.getCell('D2').value = '開催前にC2を変更。B列が空欄のときはC2を使用。';
   mSheet.mergeCells('D2:K2');
   mSheet.getCell('L2').value = '手入力合計';
   mSheet.getCell('M2').value = { formula: 'SUM(M6:M105)', result: 0 };
@@ -1146,7 +1120,7 @@ async function generateTemplate() {
   mSheet.mergeCells('D3:H3');
   mSheet.getCell('D3').value = 'People Tree（個数を入力）';
   mSheet.mergeCells('I3:L3');
-  mSheet.getCell('I3').value = 'シャプラニール（商品番号を入力で単価自動検索）';
+  mSheet.getCell('I3').value = '全商品共通（品番をカンマで区切って入力）';
   mSheet.mergeCells('M3:O3');
   mSheet.getCell('M3').value = 'レジ会計・お釣り自動計算';
   mSheet.mergeCells('P3:Q3');
@@ -1169,21 +1143,19 @@ async function generateTemplate() {
   // Row 4: Unit Price Row (2025年価格準拠・変更可)
   mSheet.getRow(4).height = 22;
   mSheet.mergeCells('A4:C4');
-  mSheet.getCell('A4').value = '基準単価（変更すると下の計算に反映）';
+  mSheet.getCell('A4').value = '数量入力用の品番';
   mSheet.getCell('A4').font = { ...MUTED_FONT, bold: true };
   mSheet.getCell('A4').alignment = { vertical: 'middle', horizontal: 'right' };
 
-  const ptPrices = [534, 972, 560, 1188, 259];
-  ptPrices.forEach((pr, idx) => {
-    const cell = mSheet.getCell(4, 4 + idx);
-    cell.value = pr;
-    cell.numFmt = '¥#,##0';
-    cell.fill = SOFT_YELLOW_FILL;
-    cell.font = { ...BASE_FONT, bold: true, color: { argb: 'FFB45309' } };
-    cell.alignment = { vertical: 'middle', horizontal: 'right' };
+  const shortcuts = ['078751', '078754', '078755', '078760', '078756'];
+  shortcuts.forEach((code, i) => {
+    const cell = mSheet.getCell(4, i + 4);
+    cell.numFmt = '@';
+    cell.value = code;
+    cell.fill = SUBTLE_FILL;
   });
   mSheet.mergeCells('I4:K4');
-  mSheet.getCell('I4').value = '商品番号(例: 8303, 39141)';
+  mSheet.getCell('I4').value = '例 39147*2,15123,39100　｜　Code.gs の保存後に自動計算';
   mSheet.getCell('I4').font = MUTED_FONT;
   mSheet.getCell('I4').alignment = { vertical: 'middle', horizontal: 'center' };
   mSheet.getCell('L4').value = '直接円入力';
@@ -1199,19 +1171,13 @@ async function generateTemplate() {
     'No.',
     '開催日',
     '担当者',
-    '板チョコ',
-    'フィリング',
-    'ミニチョコ',
-    'コーヒー',
-    'マンゴー',
-    '商品番号①',
-    '商品番号②',
-    '商品番号③',
+    'ミルク', 'ラズベリー', 'オレンジ', '抹茶', 'カラメル',
+    '品番・数量', '商品明細（自動）', '点数',
     'その他金額',
     'お会計合計',
     'お預かり',
     'お釣り(自動)',
-    '商品番号の品名確認(自動)',
+    '商品小計',
     'POS取込',
   ];
   mSheet.getRow(5).values = mHeaders;
@@ -1220,27 +1186,15 @@ async function generateTemplate() {
   // Rows 6..105: 100 clean transaction rows
   for (let r = 6; r <= 105; r++) {
     const row = mSheet.getRow(r);
-    row.height = 22;
+    row.height = 84;
     row.getCell(1).value = r - 5;
     row.getCell(2).numFmt = '@';
 
-    const vlookupCode = (colLetter) =>
-      `IF(${colLetter}${r}="",0,IFERROR(VLOOKUP(${colLetter}${r}&"",'商品マスタ・在庫'!$E$2:$G$500,3,FALSE),VLOOKUP(VALUE(${colLetter}${r}),'商品マスタ・在庫'!$E$2:$G$500,3,FALSE)))`;
-
-    const indexName = (colLetter) =>
-      `IF(${colLetter}${r}="","",IFERROR(INDEX('商品マスタ・在庫'!$C$2:$C$500,MATCH(${colLetter}${r}&"",'商品マスタ・在庫'!$E$2:$E$500,0)),IFERROR(INDEX('商品マスタ・在庫'!$C$2:$C$500,MATCH(VALUE(${colLetter}${r}),'商品マスタ・在庫'!$E$2:$E$500,0)),"⚠️未登録:"&${colLetter}${r})))`;
-
     row.getCell(13).value = {
-      formula:
-        `IF(COUNTA(D${r}:L${r})=0,"",IFERROR(` +
-        `N(D${r})*$D$4+N(E${r})*$E$4+N(F${r})*$F$4+N(G${r})*$G$4+N(H${r})*$H$4+` +
-        `${vlookupCode('I')}+${vlookupCode('J')}+${vlookupCode('K')}+N(L${r}),"⚠️未登録番号"))`,
+      formula: `IF(COUNTA(D${r}:I${r},L${r})=0,"",IF(AND(ISNUMBER(P${r}),R${r}=D${r}&"|"&E${r}&"|"&F${r}&"|"&G${r}&"|"&H${r}&"|"&I${r}&"|"&L${r}),P${r}+N(L${r}),"要確認"))`,
     };
     row.getCell(15).value = {
       formula: `IF(OR(M${r}="",NOT(ISNUMBER(M${r}))),"",IF(N${r}="","",IF(N${r}<M${r},"⚠️不足 ¥"&TEXT(M${r}-N${r},"#,##0"),N${r}-M${r})))`,
-    };
-    row.getCell(16).value = {
-      formula: `IF(AND(I${r}="",J${r}="",K${r}=""),"",${indexName('I')}&IF(AND(I${r}<>"",OR(J${r}<>"",K${r}<>""))," / ","")&${indexName('J')}&IF(AND(J${r}<>"",K${r}<>"")," / ","")&${indexName('K')})`,
     };
 
     for (let c = 1; c <= 17; c++) {
@@ -1248,8 +1202,8 @@ async function generateTemplate() {
       cell.border = THIN_BORDER;
       cell.font = c === 13 || c === 15 ? { ...BASE_FONT, bold: true } : c === 16 ? MUTED_FONT : BASE_FONT;
       cell.fill =
-        c >= 4 && c <= 12
-          ? WHITE_FILL
+        (c >= 4 && c <= 9) || c === 12
+          ? SOFT_YELLOW_FILL
           : c === 14
           ? SOFT_YELLOW_FILL
           : c === 13 || c === 15
@@ -1259,11 +1213,44 @@ async function generateTemplate() {
         vertical: 'middle',
         horizontal: c === 1 || c === 2 || (c >= 9 && c <= 11) || c === 17 ? 'center' : c >= 4 && c <= 8 || (c >= 12 && c <= 15) ? 'right' : 'left',
       };
-      if (c >= 9 && c <= 11) cell.numFmt = '@';
-      if ([12, 13, 14, 15].includes(c)) cell.numFmt = '¥#,##0';
+      if (c === 9) cell.numFmt = '@';
+      if (c === 10 || c === 9) cell.alignment = { wrapText: true, vertical: 'middle' };
+      if ([12, 13, 14, 15, 16].includes(c)) cell.numFmt = '¥#,##0';
     }
   }
 
+  mSheet.getColumn(18).hidden = true;
+  mSheet.getCell('R5').value = '照合用入力';
+  const labels = wb.addWorksheet('バーコード一覧');
+  labels.columns = [{width: 16}, {width: 58}, {width: 36}, {width: 14}];
+  labels.addRow(['商品番号', '商品名', '店内用 CODE128', '商品写真']);
+  styleHeader(labels, 4);
+  for (const product of catalog) {
+    const row = labels.addRow([product.code, product.name, '', '']);
+    row.height = 56;
+    row.alignment = {vertical: 'middle', wrapText: true};
+    const barcode = {};
+    JsBarcode(barcode, product.code, {format: 'CODE128'});
+    const bars = barcode.encodings[0].data;
+    const image = new PNG({width: (bars.length + 24) * 3, height: 90});
+    image.data.fill(255);
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        if (bars[Math.floor(x / 3) - 12] !== '1') continue;
+        const offset = (y * image.width + x) * 4;
+        image.data.fill(0, offset, offset + 3);
+      }
+    }
+    const id = wb.addImage({buffer: PNG.sync.write(image), extension: 'png'});
+    labels.addImage(id, {tl: {col: 2, row: row.number - 0.9}, ext: {width: image.width * 2 / 3, height: 54}});
+    if (product.image) {
+      const photoPath = path.resolve('public', product.image);
+      if (fs.existsSync(photoPath)) {
+        const photoId = wb.addImage({filename: photoPath, extension: 'jpeg'});
+        labels.addImage(photoId, {tl: {col: 3.1, row: row.number - 0.92}, ext: {width: 52, height: 52}});
+      }
+    }
+  }
   const outPublic = path.resolve('public/templates/fairtrade-bazaar-pos-template.xlsx');
   const outRepo = path.resolve('templates/fairtrade-bazaar-pos-template.xlsx');
   fs.mkdirSync(path.dirname(outPublic), { recursive: true });

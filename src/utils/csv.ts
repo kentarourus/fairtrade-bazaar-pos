@@ -6,6 +6,7 @@ import type {
   SaleRecord,
 } from '../types';
 import { CERTIFICATION_BADGES, getCountryPreset } from '../data/presets';
+import { resolveCatalogProductImage } from './catalogImages';
 import { isValidJan, normalizeJan } from './jan';
 
 function escapeCsvCell(value: string | number | undefined | null): string {
@@ -483,8 +484,9 @@ export function parseProductsCsvWithReport(
         ? 'フェルト雑貨'
         : 'その他';
 
+      const legacyId = `legacy-${productCode || products.length}-${Math.random().toString(36).slice(2, 6)}`;
       products.push({
-        id: `legacy-${productCode || products.length}-${Math.random().toString(36).slice(2, 6)}`,
+        id: legacyId,
         jan: '',
         productCode: productCode || undefined,
         company: lastCompany,
@@ -500,6 +502,11 @@ export function parseProductsCsvWithReport(
         region: 'グローバル',
         story: `${lastCompany}のフェアトレード商品です。`,
         badges: ['fairtrade'],
+        imageDataUrl: resolveCatalogProductImage({
+          id: legacyId,
+          productCode: productCode || undefined,
+          name,
+        }),
         updatedAt: now,
       });
       return;
@@ -615,8 +622,9 @@ export function parseProductsCsvWithReport(
           .filter((b) => VALID_BADGE_IDS.has(b)) as CertificationBadgeId[])
       : (['fairtrade'] as CertificationBadgeId[]);
 
+    const resolvedId = id || `csv-${jan || productCode}-${Math.random().toString(36).slice(2, 6)}`;
     products.push({
-      id: id || `csv-${jan || productCode}-${Math.random().toString(36).slice(2, 6)}`,
+      id: resolvedId,
       jan,
       productCode: productCode || undefined,
       company,
@@ -635,6 +643,11 @@ export function parseProductsCsvWithReport(
         story ||
         `${countryInput}の生産者さんが心を込めて作ったフェアトレード商品です。`,
       badges: badges.length > 0 ? badges : ['fairtrade'],
+      imageDataUrl: resolveCatalogProductImage({
+        id: resolvedId,
+        productCode: productCode || undefined,
+        name,
+      }),
       updatedAt: now,
     });
   });

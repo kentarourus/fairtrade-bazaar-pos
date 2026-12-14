@@ -4,3 +4,4 @@ dist-ssr
 public/wasm
 *.local
 .DS_Store
+__pycache__/

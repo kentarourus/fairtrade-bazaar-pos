@@ -54,9 +54,9 @@ async function getNativeDetector(mode: ScanTargetMode): Promise<NativeBarcodeDet
 
   try {
     const supported = ctor.getSupportedFormats ? await ctor.getSupportedFormats() : [];
-    const desired = mode === 'jan' ? ['ean_13', 'ean_8'] : ['qr_code'];
+    const desired = mode === 'jan' ? ['ean_13', 'ean_8', 'code_128'] : ['qr_code'];
     const available = desired.filter((f) => supported.includes(f));
-    if (available.length === 0) {
+    if (available.length !== desired.length) {
       if (mode === 'jan') nativeJanDetector = null;
       else nativeQrDetector = null;
       return null;
@@ -102,7 +102,7 @@ export async function scanVideoFrame(
         if (!val) continue;
         if (mode === 'jan') {
           const clean = normalizeJan(val);
-          if (isValidJan(clean)) return clean;
+          if (/^\d{5,6}$/.test(val) || isValidJan(clean)) return clean;
         } else {
           return val;
         }
@@ -138,7 +138,7 @@ export async function scanVideoFrame(
 
   const imageData = ctx.getImageData(0, 0, dw, dh);
   const results = await readBarcodes(imageData, {
-    formats: mode === 'jan' ? ['EAN-13', 'EAN-8'] : ['QRCode'],
+    formats: mode === 'jan' ? ['EAN-13', 'EAN-8', 'Code128'] : ['QRCode'],
     tryHarder: true,
     tryRotate: true,
     tryInvert: true,
@@ -150,7 +150,7 @@ export async function scanVideoFrame(
     if (!r.isValid || !r.text) continue;
     if (mode === 'jan') {
       const clean = normalizeJan(r.text);
-      if (isValidJan(clean)) return clean;
+      if (/^\d{5,6}$/.test(r.text) || isValidJan(clean)) return clean;
     } else {
       return r.text.trim();
     }

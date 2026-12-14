@@ -836,17 +836,30 @@ export function AdminView({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  await store.loadSampleProducts();
-                  showToast('実物JANコード付きサンプル商品を読み込みました');
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-emerald-700" />
-                サンプル商品を追加
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await store.loadBazaarCatalogProducts();
+                    showToast('2026バザー商品57件（写真付き）を読み込みました');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                >
+                  <Package className="h-3.5 w-3.5 text-emerald-700" />
+                  2026バザー商品57件を読み込み
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await store.loadSampleProducts();
+                    showToast('実物JANコード付きサンプル商品を読み込みました');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-700" />
+                  サンプル商品を追加
+                </button>
+              </div>
             </div>
 
             {/* Group Filter Strip */}
@@ -879,12 +892,12 @@ export function AdminView({
                     key={p.id}
                     className="flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white"
                   >
-                    <div className="relative h-28 border-b border-slate-200 bg-slate-100">
+                    <div className="relative h-28 border-b border-slate-200 bg-white">
                       {p.imageDataUrl ? (
                         <img
                           src={p.imageDataUrl}
                           alt={p.name}
-                          className="h-full w-full object-cover"
+                          className="h-full w-full bg-white object-contain p-1"
                         />
                       ) : (
                         <div className="flex h-full items-center justify-center text-xs font-bold text-slate-400">
@@ -1607,7 +1620,8 @@ export function AdminView({
                   { name: '売上履歴', desc: '全会計明細と取消ステータスを自動追記' },
                   { name: '日別売上サマリー', desc: '複数日開催の売上推移と会社別内訳' },
                   { name: '現金点検（金種表）', desc: 'POSレジ締め金種カウントと過不足履歴ログ' },
-                  { name: '手入力レジ（予備・PC用）', desc: '商品番号VLOOKUP・お釣り自動計算＆履歴一括取込' },
+                  { name: '手入力レジ（予備・PC用）', desc: '品番をカンマ区切りで入力。数量は *2 などで指定（GAS保存後）' },
+                  { name: 'バーコード一覧', desc: '商品番号の店内用バーコード（CODE128）' },
                 ].map((s) => (
                   <div
                     key={s.name}

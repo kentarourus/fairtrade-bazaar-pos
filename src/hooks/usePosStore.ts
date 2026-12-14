@@ -56,7 +56,8 @@ import {
   upsertSavedWorkspace,
 } from '../utils/db';
 import { getBusinessDateString } from '../utils/csv';
-import { normalizeJan } from '../utils/jan';
+import { createBazaarCatalogProducts, resolveCatalogProductImage } from '../utils/catalogImages';
+import { findScannedProduct, normalizeJan } from '../utils/jan';
 import { playBeepError, playBeepOk, playCashRegister } from '../utils/sound';
 import { generateRoomCode, type ClientRole } from '../utils/sync';
 import {
@@ -217,6 +218,7 @@ export interface PosStore {
   togglePinProduct: (id: string) => Promise<void>;
   importProducts: (incoming: Product[], mode: 'merge' | 'replace') => Promise<number>;
   loadSampleProducts: () => Promise<void>;
+  loadBazaarCatalogProducts: () => Promise<void>;
   clearAllProducts: () => Promise<void>;
 
   // Settings & Safe Atomic Backup
@@ -264,7 +266,8 @@ function attachLocalImages(incoming: Product[], existing: Product[]): Product[] 
         localMeta?.img ??
         (jan ? byJan.get(jan) : undefined) ??
         (p.productCode ? byCode.get(p.productCode.trim()) : undefined) ??
-        byName.get(p.name.trim());
+        byName.get(p.name.trim()) ??
+        resolveCatalogProductImage(p);
       return {
         ...p,
         imageDataUrl: img,
@@ -410,7 +413,12 @@ export function usePosStore(): PosStore {
         }
       }
 
-      const sortedProds = sortProducts(storedProducts);
+      const hydratedStored = storedProducts.map((p) =>
+        p.imageDataUrl
+          ? p
+          : { ...p, imageDataUrl: resolveCatalogProductImage(p) }
+      );
+      const sortedProds = sortProducts(hydratedStored);
       productsRef.current = sortedProds;
       salesRef.current = storedSales;
       settingsRef.current = storedSettings;
@@ -1088,13 +1096,7 @@ export function usePosStore(): PosStore {
     ): ScanFeedback => {
       const trimmed = rawJanOrCode.trim();
       const digits = normalizeJan(trimmed);
-      const found = productsRef.current.find(
-        (p) =>
-          (digits.length > 0 && normalizeJan(p.jan) === digits) ||
-          (p.productCode &&
-            (p.productCode.trim() === trimmed ||
-              (digits.length > 0 && normalizeJan(p.productCode) === digits)))
-      );
+      const found = findScannedProduct(productsRef.current, trimmed);
       return addProductCore(
         found,
         digits || trimmed,
@@ -1685,6 +1687,15 @@ export function usePosStore(): PosStore {
     const all = await dbGetAllProducts(workspaceIdRef.current);
     productsRef.current = all;
     setProducts(all);
+  }, []);
+
+  const loadBazaarCatalogProducts = useCallback(async () => {
+    const catalogProducts = createBazaarCatalogProducts();
+    await dbPutProducts(catalogProducts, false, workspaceIdRef.current);
+    await dbSetMeta('initialized', true, workspaceIdRef.current);
+    const all = await dbGetAllProducts(workspaceIdRef.current);
+    productsRef.current = sortProducts(all);
+    setProducts(productsRef.current);
   }, []);
 
   const clearAllProducts = useCallback(async () => {
@@ -2435,6 +2446,7 @@ export function usePosStore(): PosStore {
     togglePinProduct,
     importProducts,
     loadSampleProducts,
+    loadBazaarCatalogProducts,
     clearAllProducts,
     updateSettings,
     regenerateRoomCode,

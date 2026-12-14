@@ -1,5 +1,8 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
+import bazaarCatalog from '../src/data/bazaar.json';
+import { resolveCatalogProductImage } from '../src/utils/catalogImages';
 import { parseProductsCsvWithReport, validateProductInput } from '../src/utils/csv';
 import ExcelJS from 'exceljs';
 import { describe, expect, it, vi } from 'vitest';
@@ -389,6 +392,7 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
       '日別売上サマリー',
       '現金点検（金種表）',
       '手入力レジ（予備・PC用）',
+      'バーコード一覧',
     ]);
 
     // Check every formula across all sheets has no double '=' and no invalid ref
@@ -422,17 +426,26 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     const h22 = summarySheet.getRow(22).getCell(8).value as { formula?: string };
     expect(h22.formula).toBe('H20-H21');
 
-    // Check 商品マスタ・在庫 (19 cols & blank entry rows free of formulas)
+    // Check 商品マスタ・在庫 (22 cols & blank entry rows free of formulas)
     const pSheet = wb.getWorksheet('商品マスタ・在庫')!;
     expect(pSheet.getRow(1).getCell(10).value).toBe('予定総額');
-    expect(pSheet.getRow(2).getCell(6).value).toBe('4524295004032');
+    expect(pSheet.getCell('E2').value).toBe('08316');
+    expect(wb.getWorksheet('バーコード一覧')!.getImages()).toHaveLength(111); // 57 barcodes + 54 photos
+    const inventory = pSheet.getRows(2, 57)!;
+    expect(new Set(inventory.map(row => row.getCell(5).value)).size).toBe(57);
+    for (const row of inventory) expect(row.getCell(6).value).toBe('');
+    const sum = (col: number) => inventory.reduce((total, row) =>
+      total + Number(row.getCell(9).value) * Number(row.getCell(col).value), 0);
+    expect(sum(7)).toBe(170944);
+    expect(sum(8)).toBe(136754);
+    expect(inventory.reduce((n, row) => n + Number(row.getCell(9).value), 0)).toBe(272);
     const j2 = pSheet.getRow(2).getCell(10).value as { formula?: string };
     expect(j2.formula).toBe('G2*I2');
     const k2 = pSheet.getRow(2).getCell(11).value as { formula?: string };
     expect(k2.formula).toContain('SUMIFS');
     const m2 = pSheet.getRow(2).getCell(13).value as { formula?: string };
     expect(m2.formula).toContain('SUMIFS');
-    expect(pSheet.getRow(50).getCell(11).value).toBeNull();
+    expect(pSheet.getRow(59).getCell(11).value).toBeNull();
     expect(pSheet.getRow(50).getCell(6).numFmt).toBe('@');
 
     // Check グループ別集計 references updated columns (I, K, L, M)
@@ -446,13 +459,44 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
 
     // Check 手入力レジ（予備・PC用）
     const mSheet = wb.getWorksheet('手入力レジ（予備・PC用）')!;
-    expect(mSheet.getRow(4).getCell(4).value).toBe(534);
-    expect(mSheet.getRow(4).getCell(5).value).toBe(972);
-    expect(mSheet.getRow(4).getCell(6).value).toBe(560);
-    const m6 = mSheet.getRow(6).getCell(13).value as { formula?: string };
-    expect(m6.formula).toContain("VLOOKUP(I6&\"\",'商品マスタ・在庫'!$E$2:$G$500,3,FALSE)");
-    const p6 = mSheet.getRow(6).getCell(16).value as { formula?: string };
-    expect(p6.formula).toContain("INDEX('商品マスタ・在庫'!$C$2:$C$500");
+    expect(mSheet.getCell('D4').value).toBe('078751');
+    expect(mSheet.getCell('I5').value).toBe('品番・数量');
+    expect(mSheet.getCell('M6').formula).toContain('R6=');
+    expect(mSheet.getCell('O6').formula).toContain('N6-M6');
+  });
+
+  it('予備レジの複数品番と数量を照合し、未登録と預り不足を保留する', () => {
+    const { post, ss, onEdit } = createGasTestHarness();
+    const writeKey = 'secret-write-key';
+    const products = ['08303', '39147', '15123', '39100', '078751'].map((code, i) => ({
+      id: `item-${code}`, name: `商品${code}`, productCode: code, stock: 5, initialStock: 5,
+      price: [1300, 850, 1200, 1200, 555][i],
+    }));
+    post({ action: 'syncAll', writeKey, products, sales: [] });
+    const sheet = ss.insertSheet('手入力レジ（予備・PC用）');
+    sheet.getRange(5, 9).setValue('品番・数量');
+    sheet.getRange(4, 4).setValue('078751');
+    sheet.getRange(6, 4).setValue(1);
+    const range = sheet.getRange(6, 9);
+    const run = () => post({ action: 'importManualRegister', writeKey });
+    for (const invalid of ['99999', '39147*0', '39147*1.5']) {
+      range.setValue(invalid);
+      onEdit({ range });
+      expect(sheet.getRange(6, 10).getValue()).toContain('⚠');
+      expect(run().importedCount).toBe(0);
+    }
+    range.setValue('８３０３，39147 × ２、15123 39100,078751');
+    onEdit({ range });
+    expect(sheet.getRange(6, 10).getValue()).toContain('商品078751 ×2');
+    expect(sheet.getRange(6, 11).getValue()).toBe(7);
+    expect(sheet.getRange(6, 16).getValue()).toBe(6510);
+    sheet.getRange(6, 14).setValue(6500);
+    expect(run().importedCount).toBe(0);
+    sheet.getRange(6, 14).setValue(7000);
+    const result = run();
+    expect(result.importedCount).toBe(1);
+    expect(result.products).toContainEqual(expect.objectContaining({ productCode: '39147', stock: 3 }));
+    expect(run().importedCount).toBe(0);
   });
 
   it('10. Code.gs シフト表の担当者自動抽出・プライバシー保護・予備手入力レジ一括取込(冪等)が機能する', async () => {
@@ -581,17 +625,21 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(dates.getValues()).toEqual([['2026-12-08'], ['2026-01-02'], ['=TODAY()']]);
   });
 
-  it('配布用19列マスタを列の並べ替え後も原価と初期・残り在庫を分けて読み込む', async () => {
+  it('配布用22列マスタを列の並べ替え後も原価と初期・残り在庫を分けて読み込む', async () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile('public/templates/fairtrade-bazaar-pos-template.xlsx');
     const master = wb.getWorksheet('商品マスタ・在庫')!;
-    const rows = master.getSheetValues().slice(1, 24) as unknown[][];
+    const rows = master.getSheetValues().slice(1, 59) as unknown[][];
     rows[1][12] = 3;
+    rows[1][14] = 'ネパール';
     const csv = rows.map((row) => row.slice(1).reverse().map((value) =>
       typeof value === 'object' ? '' : `"${value ?? ''}"`).join(',')).join('\n');
     const report = parseProductsCsvWithReport(csv);
-    expect(report.products).toHaveLength(22);
+    expect(report.products).toHaveLength(57);
     expect(report.products[0]).toMatchObject({ stock: 3, initialStock: rows[1][9], costPrice: rows[1][8], countryName: rows[1][14] });
+    expect(report.products[0].imageDataUrl).toContain('product-images/08316.jpg');
+    expect(master.getCell('W1').value).toBe('商品画像');
+    expect(master.getCell('W2').formula).toContain('IMAGE("https://kentarourus.github.io/fairtrade-bazaar-pos/product-images/');
     for (const product of report.products) expect(validateProductInput(product).ok).toBe(true);
     expect(master.getCell('K2').formula).toContain('$J$2:$J$5000,D2');
     const summary = wb.getWorksheet('全体収支・精算まとめ')!;
@@ -599,5 +647,28 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(summary.getCell('A15').numFmt).toBe('@');
     expect(wb.getWorksheet('売上履歴')!.getCell('D2').numFmt).toBe('@');
     expect(wb.getWorksheet('手入力レジ（予備・PC用）')!.getCell('B105').numFmt).toBe('@');
+  });
+
+  it('公式商品写真のカタログ紐付けとローカル画像ファイル整合性を満たす', () => {
+    const entries = bazaarCatalog as Array<{ code: string; name: string; image?: string }>;
+    expect(entries).toHaveLength(57);
+
+    const withImages = entries.filter((item) => Boolean(item.image));
+    const withoutImages = entries.filter((item) => !item.image).map((item) => item.code).sort();
+    expect(withImages).toHaveLength(54);
+    expect(withoutImages).toEqual(['39720', '43124', '43125']);
+
+    for (const item of withImages) {
+      const imgFile = path.resolve('public', item.image!);
+      expect(fs.existsSync(imgFile), `Missing image file for ${item.code}: ${imgFile}`).toBe(true);
+      expect(fs.statSync(imgFile).size).toBeGreaterThan(1000);
+    }
+
+    expect(resolveCatalogProductImage({ productCode: '8316' })).toContain('product-images/08316.jpg');
+    expect(resolveCatalogProductImage({ productCode: '78751' })).toContain('product-images/078751.jpg');
+    expect(resolveCatalogProductImage({ id: 'pt-078751' })).toContain('product-images/078751.jpg');
+    expect(resolveCatalogProductImage({ id: 'sn-08316' })).toContain('product-images/08316.jpg');
+    expect(resolveCatalogProductImage({ name: '板チョコ ミルク' })).toContain('product-images/078751.jpg');
+    expect(resolveCatalogProductImage({ productCode: '39720', name: 'ジュートミニバッグ うし柄' })).toBeUndefined();
   });
 });

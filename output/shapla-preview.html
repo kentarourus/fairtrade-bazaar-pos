@@ -1,0 +1,73 @@
+﻿<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{margin:0;font:14px 'Yu Gothic UI',sans-serif;color:var(--foreground,#202b28)}*{box-sizing:border-box}nav,header,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}nav{margin-bottom:14px}button{font:inherit;border:1px solid var(--border,#ccd6d1);border-radius:8px;background:transparent;color:inherit;padding:9px 12px;cursor:pointer}button[aria-pressed=true]{background:var(--primary,#175d49);color:var(--primary-foreground,white)}header,footer{justify-content:space-between;padding:10px 0}header span{font-size:12px;color:var(--muted-foreground,#65746f)}section{display:grid;gap:1px;background:#cbd5d0;border:1px solid #cbd5d0;color:#18352c;font-variant-numeric:tabular-nums}.items{grid-template-columns:33% 1fr 12%}.cash{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px}article{min-width:0;background:#fff;display:flex;flex-direction:column}small,h3{display:block;text-align:center;padding:5px;background:#eef3f0;color:#53625b;margin:0;font-size:12px;font-weight:500}h3{background:#20664f;color:white;font-size:14px;padding:9px 0}textarea,input{background:#fff2b8;border:0;border-radius:0;width:100%;flex:1;color:#2c311d;padding:12px 9px;font:16px Consolas,monospace;min-height:48px}textarea{resize:none;line-height:1.65;overflow-wrap:anywhere}input{text-align:right;font:600 18px inherit;font-family:inherit;font-weight:600;font-size:18px}output{display:grid;flex:1;place-items:center;font-size:20px;font-weight:650;min-height:54px;background:#f7faf8;overflow-wrap:anywhere}#change{background:#e0f3e8;color:#12603e}#lines{padding:4px 10px;min-height:152px;max-height:235px;overflow:auto}.line{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:8px;padding:8px 0;min-height:36px;overflow-wrap:anywhere}.line+.line{border-top:1px solid #e5ebe8}.line b{min-width:62px;text-align:right}.line em{font-style:normal;color:#527266}.error{color:#b32824;background:#ffefec}footer{color:var(--success,#17724b);font-weight:600}footer.bad{color:var(--destructive,#b32824)}footer span{font-size:12px;font-weight:400;color:var(--muted-foreground,#596964)}@media(max-width:560px){.items{grid-template-columns:1fr 66px}.items article:first-child{grid-column:span 2}textarea{height:55px;flex:auto}.cash{grid-template-columns:repeat(2,minmax(0,1fr))}button{padding:9px 6px;font-size:13px}.line{font-size:13px;gap:4px}#lines{padding:4px 6px}nav{gap:5px}}
+</style><main id="shapla"><nav><button>同じ商品を含む4点</button><button>4種類</button><button>未登録番号あり</button></nav>
+<header><strong>手入力シート　／　シャプラニール</strong><span>黄色のセルは編集できます</span></header>
+<section class="items"><article><small>I</small><h3><label for="codes">商品番号</label></h3><textarea id="codes" spellcheck="false" maxlength="500"></textarea></article><article><small>J</small><h3>商品名・数量・小計</h3><div id="lines" aria-live="polite"></div></article><article><small>K</small><h3>点数</h3><output id="count"></output></article></section>
+<section class="cash"><article><small>L</small><h3><label for="extra">その他（円）</label></h3><input id="extra" inputmode="numeric" maxlength="8"></article><article><small>M</small><h3>合計</h3><output id="total"></output></article><article><small>N</small><h3><label for="paid">お預かり（円）</label></h3><input id="paid" inputmode="numeric" maxlength="8"></article><article><small>O</small><h3>お釣り</h3><output id="change"></output></article></section><footer><div id="status" role="status"></div><span>同じ商品を2点 → 15003*2</span></footer></main>
+<script>
+const root=document.getElementById('shapla');
+const field=id=>root.querySelector('#'+id);
+const products={8303:['ジュートバッグ（ねこ）',1300],8316:['ジュートミニバッグ（ねこ）',980],39037:['リユース布のミニポーチ',1600],39086:['手織布の小銭入れ',980],39093:['リユースサリー きんちゃく',950],39141:['イエティポーチ（ブルー）',1700],9320:['手織布のペンケース（ねこ）',1800],39151:['イエティの一筆箋',880],10104:['クリスマスカード ツリー（緑）',400],15003:['エンジェル S',150],15123:['イエティ 白',1000],39100:['ひつじ',1100]};
+const samples=[['15003*2,15123,39100','3000'],['8303,15003,15123,39100','4000'],['8303,99999,15123','3000']];
+const buttons=root.querySelectorAll('button');
+const yen=value=>'¥'+value.toLocaleString('ja-JP');
+function money(id){
+ const value=field(id).value.normalize('NFKC').trim();
+ return /^(?:\d+|\d{1,3}(?:,\d{3})+)?$/.test(value)?Number(value.replaceAll(',','')):NaN;
+}
+function render(){
+ const codes=field('codes').value.normalize('NFKC').replace(/\s*[*×]\s*/g,'*');
+ const basket=new Map();
+ const lines=field('lines');
+ lines.replaceChildren();
+ let invalid=false, count=0, total=money('extra');
+ for(const token of codes.split(/[,、\s]+/).filter(Boolean)){
+  const match=token.match(/^(\d+)(?:\*([1-9]\d*))?$/);
+  const code=match?.[1]??token;
+  const quantity=Number(match?.[2]??1);
+  basket.set(code,(basket.get(code)??0)+quantity);
+ }
+ for(const [code,quantity] of basket){
+  const row=document.createElement('div');
+  row.className='line';
+  const product=Object.hasOwn(products,code)&&products[code];
+  if(!product||!Number.isSafeInteger(quantity*(product?.[1]||1)+total)&&Number.isFinite(total)){
+   invalid=true;
+   row.classList.add('error');
+   row.textContent='⚠ '+code+(!product&&/^\d+$/.test(code)?'　未登録':'　入力を確認');
+  }else{
+   const [name,price]=product;
+   count+=quantity;
+   total+=quantity*price;
+   for(const [tag,text] of [['span',name],['em','×'+quantity],['b',yen(price*quantity)]]){
+    const cell=document.createElement(tag);
+    cell.textContent=text;
+    row.append(cell);
+   }
+  }
+  lines.append(row);
+ }
+ const paid=money('paid');
+ const ready=!invalid&&Number.isSafeInteger(total)&&total>0;
+ field('count').textContent=invalid?'—':count+'点';
+ field('total').textContent=ready?yen(total):'—';
+ field('change').textContent=ready&&paid>=total?yen(paid-total):'—';
+ let message='✓ 取込可能';
+ if(invalid) message='⚠ 取込保留　赤い行の商品番号を確認してください';
+ else if(!Number.isFinite(total)||!Number.isFinite(paid)) message='⚠ 金額を確認してください';
+ else if(!ready) message='商品番号を入力してください';
+ else if(!field('paid').value.trim()) message='お預かり金額を入力してください';
+ else if(paid<total) message='⚠ '+yen(total-paid)+' 不足しています';
+ field('status').textContent=message;
+ field('status').parentElement.classList.toggle('bad',message.startsWith('⚠'));
+ buttons.forEach((button,i)=>button.setAttribute('aria-pressed',samples[i][0]===field('codes').value&&samples[i][1]===field('paid').value&&money('extra')===0));
+}
+buttons.forEach((button,i)=>button.onclick=()=>{
+ field('codes').value=samples[i][0];
+ field('paid').value=samples[i][1];
+ field('extra').value='0';
+ render();
+});
+root.oninput=render;
+buttons[0].click();
+</script></html>

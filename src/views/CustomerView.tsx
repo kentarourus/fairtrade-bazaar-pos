@@ -18,6 +18,7 @@ import {
 import type { CustomerDisplayState } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
+import { resolveCatalogProductImage } from '../utils/catalogImages';
 import {
   normalizeRoomCode,
   parsePairingInput,
@@ -126,18 +127,22 @@ export function CustomerView({
     if (!rawState) return null;
     if (previewMode) return rawState;
 
-    const findLocalImg = (id?: string, jan?: string, name?: string) => {
+    const findLocalImg = (id?: string, jan?: string, name?: string, productCode?: string) => {
       const hit = localPreviewState.showcaseProducts.find(
-        (p) => (id && p.id === id) || (jan && p.jan === jan) || (name && p.name === name)
+        (p) =>
+          (id && p.id === id) ||
+          (productCode && p.productCode === productCode) ||
+          (jan && p.jan === jan) ||
+          (name && p.name === name)
       );
-      return hit?.imageDataUrl;
+      return hit?.imageDataUrl || resolveCatalogProductImage({ id, productCode, name });
     };
 
     const hydratedShowcase =
       rawState.showcaseProducts.length > 0
         ? rawState.showcaseProducts.map((p) => ({
             ...p,
-            imageDataUrl: p.imageDataUrl || findLocalImg(p.id, p.jan, p.name),
+            imageDataUrl: p.imageDataUrl || findLocalImg(p.id, p.jan, p.name, p.productCode),
           }))
         : localPreviewState.showcaseProducts;
 
@@ -149,14 +154,15 @@ export function CustomerView({
             findLocalImg(
               rawState.spotlightProduct.id,
               rawState.spotlightProduct.jan,
-              rawState.spotlightProduct.name
+              rawState.spotlightProduct.name,
+              rawState.spotlightProduct.productCode
             ),
         }
       : null;
 
     const hydratedCart = rawState.cart.map((c) => ({
       ...c,
-      imageDataUrl: c.imageDataUrl || findLocalImg(c.productId, c.jan, c.name),
+      imageDataUrl: c.imageDataUrl || findLocalImg(c.productId, c.jan, c.name, c.productCode),
     }));
 
     return {
@@ -489,12 +495,12 @@ export function CustomerView({
               key={currentSlide.id}
               className="animate-pop-in grid overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm lg:grid-cols-12"
             >
-              <div className="relative flex items-center justify-center border-b border-slate-200 bg-slate-100 lg:col-span-5 lg:border-b-0 lg:border-r">
+              <div className="relative flex items-center justify-center border-b border-slate-200 bg-white lg:col-span-5 lg:border-b-0 lg:border-r">
                 {currentSlide.imageDataUrl ? (
                   <img
                     src={currentSlide.imageDataUrl}
                     alt={currentSlide.name}
-                    className="h-64 w-full object-cover lg:h-full lg:min-h-[360px]"
+                    className="h-64 w-full bg-white object-contain p-3 lg:h-full lg:min-h-[360px]"
                   />
                 ) : (
                   <div className="flex h-64 w-full items-center justify-center text-sm font-bold text-slate-400 lg:h-full">
@@ -654,12 +660,12 @@ export function CustomerView({
           <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm lg:col-span-6">
             {spotlight ? (
               <div key={spotlight.id} className="animate-pop-in flex flex-1 flex-col">
-                <div className="relative h-56 w-full border-b border-slate-200 bg-slate-100 sm:h-64">
+                <div className="relative h-56 w-full border-b border-slate-200 bg-white sm:h-64">
                   {spotlight.imageDataUrl ? (
                     <img
                       src={spotlight.imageDataUrl}
                       alt={spotlight.name}
-                      className="h-full w-full object-cover"
+                      className="h-full w-full bg-white object-contain p-2"
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-sm font-bold text-slate-400">

@@ -118,23 +118,25 @@ function utf8ByteLength(str: string): number {
  * (CustomerView hydrates photos locally from its synced product catalog — zero truncation!).
  */
 function stripImagesForRelay(state: CustomerDisplayState): CustomerDisplayState {
+  const keepLightImage = (img?: string) =>
+    img && !img.startsWith('data:') && img.length < 200 ? img : undefined;
   return {
     ...state,
     cart: state.cart.map((c) => ({
       ...c,
-      imageDataUrl: undefined,
+      imageDataUrl: keepLightImage(c.imageDataUrl),
       story: c.story.slice(0, 120),
     })),
     spotlightProduct: state.spotlightProduct
       ? {
           ...state.spotlightProduct,
-          imageDataUrl: undefined,
+          imageDataUrl: keepLightImage(state.spotlightProduct.imageDataUrl),
           story: state.spotlightProduct.story.slice(0, 220),
         }
       : null,
     showcaseProducts: state.showcaseProducts.slice(0, 6).map((p) => ({
       ...p,
-      imageDataUrl: undefined,
+      imageDataUrl: keepLightImage(p.imageDataUrl),
       story: p.story.slice(0, 160),
     })),
   };
