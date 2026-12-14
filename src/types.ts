@@ -154,6 +154,7 @@ export interface ImpactTier {
 export interface SpreadsheetConfig {
   enabled: boolean;
   webAppUrl: string;
+  spreadsheetDocUrl?: string;
   autoSyncOnSale: boolean;
   autoPullFromSheet?: boolean;
   spreadsheetTitle?: string;
@@ -201,6 +202,7 @@ export interface SessionSyncPayload {
   subtitle: string;
   welcomeMessage: string;
   spreadsheetUrl: string;
+  spreadsheetDocUrl?: string;
   spreadsheetTitle?: string;
   spreadsheetEnabled: boolean;
   registerId?: string;

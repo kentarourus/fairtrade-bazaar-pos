@@ -314,11 +314,14 @@ it('単一データ運用：初回起動で2026バザー57商品を読み込み�
     expect(store!.workspaceId).toBe('default');
     expect(store!.isPracticeMode).toBe(false);
     expect(store!.products).toHaveLength(57);
+    expect(store!.settings.bazaarName).toBe('R8 フェアトレードバザー');
+    expect(store!.settings.spreadsheet.spreadsheetDocUrl).toContain('1VQB1clyMYHOP62dL1xoI3T6GPwXaWLI4E9lhgDy0oAU');
+    expect(store!.settings.spreadsheet.spreadsheetTitle).toBe('R8_フェアトレードバザー');
 
     const res = await store!.startNewSession({
       code4: '2026',
       password: 'bazaar-pass',
-      bazaarName: '2026 国際理解バザー',
+      bazaarName: 'R8 フェアトレードバザー',
       mode: 'practice',
       linkSpreadsheet: false,
     });
@@ -330,6 +333,21 @@ it('単一データ運用：初回起動で2026バザー57商品を読み込み�
     expect(store!.products).toHaveLength(57);
     expect(store!.savedWorkspaces).toHaveLength(1);
     expect(store!.savedWorkspaces[0].id).toBe('default');
+
+    // Internal setting can replace the linked spreadsheet URL anytime
+    await store!.updateSettings({
+      spreadsheet: {
+        ...store!.settings.spreadsheet,
+        spreadsheetDocUrl: 'https://docs.google.com/spreadsheets/d/custom-sheet-id/edit',
+        spreadsheetTitle: '差し替え用シート',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(store!.settings.spreadsheet.spreadsheetDocUrl).toBe(
+        'https://docs.google.com/spreadsheets/d/custom-sheet-id/edit'
+      )
+    );
+    expect(store!.settings.spreadsheet.spreadsheetTitle).toBe('差し替え用シート');
 
     store!.lockSession();
     await vi.waitFor(() => expect(store!.sessionUnlocked).toBe(false));

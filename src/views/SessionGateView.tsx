@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -26,6 +27,7 @@ import {
 import type { AppMode, SessionRole, SessionSyncPayload } from '../types';
 import type { PosStore } from '../hooks/usePosStore';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { PROJECT_CONFIG } from '../data/projectConfig';
 import { SINGLE_WORKSPACE_ID } from '../utils/db';
 import {
   computeSessionPassHash,
@@ -85,7 +87,7 @@ export function SessionGateView({
 
   // Tab A: Single-system initial setup & spreadsheet linking (Host)
   const [startCode4, setStartCode4] = useState<string>(
-    () => store.session?.code4 || store.roomCode || generatePin4()
+    () => store.session?.code4 || PROJECT_CONFIG.defaultCode4
   );
   const [startPass, setStartPass] = useState('');
   const [startPassConfirm, setStartPassConfirm] = useState('');
@@ -93,12 +95,15 @@ export function SessionGateView({
   const [adminPass, setAdminPass] = useState('');
   const [showStartPass, setShowStartPass] = useState(false);
   const [bazaarNameDraft, setBazaarNameDraft] = useState(
-    () => store.settings.bazaarName || '学校フェアトレードバザー'
+    () => store.settings.bazaarName || PROJECT_CONFIG.projectName
   );
   const [registerIdDraft, setRegisterIdDraft] = useState(
-    () => store.settings.registerId || 'R1'
+    () => store.settings.registerId || PROJECT_CONFIG.defaultRegisterId
   );
 
+  const [sheetDocUrl, setSheetDocUrl] = useState(
+    () => store.settings.spreadsheet.spreadsheetDocUrl || PROJECT_CONFIG.spreadsheetDocUrl
+  );
   const [sheetUrl, setSheetUrl] = useState(store.settings.spreadsheet.webAppUrl);
   const [writeKey, setWriteKey] = useState(() =>
     getSheetWriteKey(store.settings.spreadsheet.webAppUrl)
@@ -220,10 +225,11 @@ export function SessionGateView({
       code4,
       password: startPass.trim(),
       adminPassword: separateAdminPass ? adminPass.trim() : undefined,
-      bazaarName: bazaarNameDraft.trim() || '学校フェアトレードバザー',
+      bazaarName: bazaarNameDraft.trim() || PROJECT_CONFIG.projectName,
       mode: 'production',
-      registerId: registerIdDraft.trim() || 'R1',
+      registerId: registerIdDraft.trim() || PROJECT_CONFIG.defaultRegisterId,
       sheetUrl: trimmedUrl,
+      spreadsheetDocUrl: sheetDocUrl.trim() || PROJECT_CONFIG.spreadsheetDocUrl,
       writeKey: writeKey.trim(),
       linkSpreadsheet: Boolean(trimmedUrl),
     });
@@ -455,15 +461,15 @@ export function SessionGateView({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-black tracking-tight sm:text-lg">
-                  フェアトレードバザー POS
+                  {store.settings.bazaarName || PROJECT_CONFIG.projectName} POS
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                   <ShieldCheck className="h-3 w-3" />
-                  単一データ運用
+                  1プロジェクト専用
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                1つの商品・売上データと1つのGoogleスプレッドシートを全端末で共有します
+                全57商品（公式写真付）と連携スプレッドシート（{store.settings.spreadsheet.spreadsheetTitle || PROJECT_CONFIG.spreadsheetTitle}）を全端末で共有します
               </p>
             </div>
           </div>
@@ -499,11 +505,20 @@ export function SessionGateView({
             </div>
 
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 font-bold text-emerald-900">
+              <a
+                href={store.settings.spreadsheet.spreadsheetDocUrl || PROJECT_CONFIG.spreadsheetDocUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 font-bold text-emerald-900 hover:bg-emerald-100"
+              >
                 <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                {store.settings.spreadsheet.spreadsheetTitle || PROJECT_CONFIG.spreadsheetTitle}
+                <ExternalLink className="h-3 w-3 text-emerald-700" />
+              </a>
+              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
                 {store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl
-                  ? store.settings.spreadsheet.spreadsheetTitle || 'スプレッドシート連携済'
-                  : 'スプレッドシート未連携'}
+                  ? 'リアルタイム同期ON'
+                  : 'GAS URLは管理画面で設定可'}
               </span>
               <span className="font-semibold text-slate-500">
                 登録商品 {store.products.length}件
@@ -766,8 +781,34 @@ export function SessionGateView({
 
                   <div className="mt-3 space-y-2.5">
                     <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-[11px] font-bold text-slate-700">
+                          連携先GoogleスプレッドシートURL（既定：{PROJECT_CONFIG.spreadsheetTitle}・設定で変更可）
+                        </label>
+                        {sheetDocUrl.trim() && (
+                          <a
+                            href={sheetDocUrl.trim()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:underline"
+                          >
+                            シートを開く
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                      <input
+                        type="url"
+                        value={sheetDocUrl}
+                        onChange={(e) => setSheetDocUrl(e.target.value)}
+                        placeholder={PROJECT_CONFIG.spreadsheetDocUrl}
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                      />
+                    </div>
+
+                    <div>
                       <label className="text-[11px] font-bold text-slate-700">
-                        Apps Script ウェブアプリURL
+                        Apps Script ウェブアプリURL（リアルタイム同期用・管理画面で後から変更可）
                       </label>
                       <div className="mt-1 flex flex-col gap-2 sm:flex-row">
                         <input

@@ -632,6 +632,12 @@ export async function dbGetSettings(workspaceId?: string): Promise<BazaarSetting
     spreadsheet: {
       ...DEFAULT_SETTINGS.spreadsheet,
       ...(stored?.spreadsheet ?? {}),
+      spreadsheetDocUrl:
+        stored?.spreadsheet?.spreadsheetDocUrl !== undefined
+          ? stored.spreadsheet.spreadsheetDocUrl
+          : DEFAULT_SETTINGS.spreadsheet.spreadsheetDocUrl,
+      spreadsheetTitle:
+        stored?.spreadsheet?.spreadsheetTitle || DEFAULT_SETTINGS.spreadsheet.spreadsheetTitle,
     },
   };
 }

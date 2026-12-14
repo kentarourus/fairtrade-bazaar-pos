@@ -3,6 +3,8 @@ import {
   ArrowRight,
   BarChart3,
   ClipboardCheck,
+  ExternalLink,
+  FileSpreadsheet,
   Globe2,
   Laptop,
   Lock,
@@ -20,6 +22,7 @@ import type { AppMode } from '../types';
 import type { PosStore } from '../hooks/usePosStore';
 import type { HostSyncController } from '../hooks/useHostSync';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
+import { PROJECT_CONFIG } from '../data/projectConfig';
 
 interface HomeViewProps {
   store: PosStore;
@@ -76,6 +79,19 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
               conflictCount={store.syncConflicts.length}
               onClick={() => onSelectMode('admin')}
             />
+            {(store.settings.spreadsheet.spreadsheetDocUrl || PROJECT_CONFIG.spreadsheetDocUrl) && (
+              <a
+                href={store.settings.spreadsheet.spreadsheetDocUrl || PROJECT_CONFIG.spreadsheetDocUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/70 px-2.5 py-1.5 text-emerald-200 hover:bg-emerald-900"
+                title="連携中のGoogleスプレッドシートを開く"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+                <span>{store.settings.spreadsheet.spreadsheetTitle || PROJECT_CONFIG.spreadsheetTitle}</span>
+                <ExternalLink className="h-3 w-3 text-emerald-400" />
+              </a>
+            )}
             {hostSync.enabled && (
               <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-950/70 px-2.5 py-1.5 text-sky-200">
                 <Wifi className="h-3.5 w-3.5 text-sky-400" />

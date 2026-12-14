@@ -5,6 +5,7 @@ import type {
   Product,
 } from '../types';
 import { makeValidJan13 } from '../utils/jan';
+import { PROJECT_CONFIG } from './projectConfig';
 
 export interface CountryPreset {
   code: string;
@@ -192,21 +193,23 @@ export const DEFAULT_IMPACT_TIERS: ImpactTier[] = [
 ];
 
 export const DEFAULT_SETTINGS: BazaarSettings = {
-  bazaarName: '学校フェアトレードバザー',
-  subtitle: 'ひとつのお買い物が、世界の生産者さんの笑顔につながります',
+  bazaarName: PROJECT_CONFIG.projectName,
+  subtitle: PROJECT_CONFIG.subtitle,
   welcomeMessage: 'いらっしゃいませ！商品をレジにお持ちください。',
   soundEnabled: true,
   scanCooldownMs: 1400,
   lowStockThreshold: 3,
-  targetRevenue: 50000,
-  registerId: 'R1',
+  targetRevenue: PROJECT_CONFIG.defaultTargetRevenue,
+  registerId: PROJECT_CONFIG.defaultRegisterId,
   currentOperator: '担当A',
   operators: ['担当A', '担当B', '担当C', '先生・顧問'],
   dailyFloats: {},
   impactTiers: DEFAULT_IMPACT_TIERS,
   spreadsheet: {
     enabled: false,
-    webAppUrl: '',
+    webAppUrl: PROJECT_CONFIG.defaultWebAppUrl,
+    spreadsheetDocUrl: PROJECT_CONFIG.spreadsheetDocUrl,
+    spreadsheetTitle: PROJECT_CONFIG.spreadsheetTitle,
     autoSyncOnSale: true,
     autoPullFromSheet: true,
   },

@@ -23,6 +23,7 @@ import {
   DEFAULT_SETTINGS,
   resolveImpact,
 } from '../data/presets';
+import { PROJECT_CONFIG } from '../data/projectConfig';
 import {
   dbAppendAuditLog,
   dbCancelSaleAtomic,
@@ -137,6 +138,7 @@ export interface PosStore {
     carryOverProducts?: boolean;
     registerId?: string;
     sheetUrl?: string;
+    spreadsheetDocUrl?: string;
     writeKey?: string;
     linkSpreadsheet?: boolean;
   }) => Promise<{ ok: boolean; error?: string; warning?: string }>;
@@ -1789,6 +1791,7 @@ export function usePosStore(): PosStore {
       carryOverProducts?: boolean;
       registerId?: string;
       sheetUrl?: string;
+      spreadsheetDocUrl?: string;
       writeKey?: string;
       linkSpreadsheet?: boolean;
     }): Promise<{ ok: boolean; error?: string; warning?: string }> => {
@@ -1812,14 +1815,17 @@ export function usePosStore(): PosStore {
         adminPassRaw || password,
         'admin'
       );
-      const bazaarName = (params.bazaarName ?? '').trim() || '学校フェアトレードバザー';
-      const registerId = (params.registerId || 'R1').trim().toUpperCase() || 'R1';
+      const bazaarName = (params.bazaarName ?? '').trim() || PROJECT_CONFIG.projectName;
+      const registerId =
+        (params.registerId || PROJECT_CONFIG.defaultRegisterId).trim().toUpperCase() || 'R1';
 
       const sheetUrl = (params.sheetUrl ?? '').trim();
       const writeKey = (params.writeKey ?? '').trim();
       const shouldLinkSheet = Boolean(params.linkSpreadsheet !== false && sheetUrl);
 
-      let spreadsheetTitle: string | undefined;
+      let spreadsheetTitle: string | undefined = PROJECT_CONFIG.spreadsheetTitle;
+      let resolvedDocUrl: string | undefined =
+        (params.spreadsheetDocUrl ?? '').trim() || undefined;
       let warning: string | undefined;
 
       if (shouldLinkSheet) {
@@ -1832,7 +1838,10 @@ export function usePosStore(): PosStore {
               'スプレッドシートへの接続に失敗しました。URLと書き込みキーを確認してください。',
           };
         }
-        spreadsheetTitle = ping.spreadsheetName;
+        spreadsheetTitle = ping.spreadsheetName || spreadsheetTitle;
+        if (ping.spreadsheetUrl) {
+          resolvedDocUrl = ping.spreadsheetUrl;
+        }
         if (writeKey) {
           saveSheetWriteKey(sheetUrl, writeKey);
           const reg = await registerSessionToSpreadsheet(
@@ -1872,6 +1881,11 @@ export function usePosStore(): PosStore {
         await dbPutProducts(initialProducts, true, targetWsId);
       }
 
+      const finalDocUrl =
+        resolvedDocUrl ||
+        existingSettings.spreadsheet.spreadsheetDocUrl ||
+        PROJECT_CONFIG.spreadsheetDocUrl;
+
       const nextSettings: BazaarSettings = {
         ...existingSettings,
         bazaarName,
@@ -1880,7 +1894,11 @@ export function usePosStore(): PosStore {
           ...existingSettings.spreadsheet,
           enabled: shouldLinkSheet,
           webAppUrl: shouldLinkSheet ? sheetUrl : '',
-          spreadsheetTitle: shouldLinkSheet ? spreadsheetTitle : undefined,
+          spreadsheetDocUrl: finalDocUrl,
+          spreadsheetTitle:
+            spreadsheetTitle ||
+            existingSettings.spreadsheet.spreadsheetTitle ||
+            PROJECT_CONFIG.spreadsheetTitle,
           autoSyncOnSale: true,
           autoPullFromSheet: true,
           lastSyncError: undefined,
@@ -2057,7 +2075,14 @@ export function usePosStore(): PosStore {
           ...existingSettings.spreadsheet,
           enabled: sheetEnabled,
           webAppUrl: sheetUrl || existingSettings.spreadsheet.webAppUrl,
-          spreadsheetTitle: sheetTitle,
+          spreadsheetDocUrl:
+            synced?.spreadsheetDocUrl ||
+            existingSettings.spreadsheet.spreadsheetDocUrl ||
+            PROJECT_CONFIG.spreadsheetDocUrl,
+          spreadsheetTitle:
+            sheetTitle ||
+            existingSettings.spreadsheet.spreadsheetTitle ||
+            PROJECT_CONFIG.spreadsheetTitle,
           autoSyncOnSale: params.role === 'register' && hasWriteKey,
           autoPullFromSheet: true,
           lastSyncError: undefined,
@@ -2260,7 +2285,8 @@ export function usePosStore(): PosStore {
         subtitle: s.subtitle,
         welcomeMessage: s.welcomeMessage,
         spreadsheetUrl: url,
-        spreadsheetTitle: s.spreadsheet.spreadsheetTitle,
+        spreadsheetDocUrl: s.spreadsheet.spreadsheetDocUrl || PROJECT_CONFIG.spreadsheetDocUrl,
+        spreadsheetTitle: s.spreadsheet.spreadsheetTitle || PROJECT_CONFIG.spreadsheetTitle,
         spreadsheetEnabled: Boolean(s.spreadsheet.enabled && url),
         registerId: role === 'register' ? 'R2' : s.registerId,
         sheetAuthToken: url ? getSheetAuthToken(url) || undefined : undefined,
