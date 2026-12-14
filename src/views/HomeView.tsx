@@ -91,10 +91,10 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
                 type="button"
                 onClick={onLockSession}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-600 bg-slate-800 px-3 py-1.5 text-slate-100 hover:bg-slate-700"
-                title="ロックしてコード・パスワード画面に戻る"
+                title="ロックしてログイン画面に戻る"
               >
                 <Lock className="h-3.5 w-3.5 text-amber-400" />
-                ロック / 切替
+                ロック
               </button>
             )}
           </div>

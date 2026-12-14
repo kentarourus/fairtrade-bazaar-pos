@@ -43,13 +43,15 @@ interface PosDbSchema extends DBSchema {
   };
 }
 
+export const SINGLE_WORKSPACE_ID = 'default';
+
 const LEGACY_DB_NAME = 'fairtrade-bazaar-pos';
 const DB_VERSION = 2;
 const WORKSPACES_REGISTRY_KEY = 'ftbpos.workspaces.v1';
 const ACTIVE_WORKSPACE_KEY = 'ftbpos.activeWorkspaceId.v1';
 const PRE_RESTORE_SNAPSHOT_KEY = 'ftbpos.preRestoreSnapshot.v1';
 
-let activeWorkspaceId = 'default';
+let activeWorkspaceId = SINGLE_WORKSPACE_ID;
 const dbCache = new Map<string, Promise<IDBPDatabase<PosDbSchema>>>();
 
 function storageGet(key: string): string | null {
@@ -94,9 +96,7 @@ export function listSavedWorkspaces(): BazaarWorkspaceSummary[] {
 }
 
 export function upsertSavedWorkspace(summary: BazaarWorkspaceSummary): void {
-  const existing = listSavedWorkspaces().filter((w) => w.id !== summary.id);
-  const next = [summary, ...existing].slice(0, 30);
-  storageSet(WORKSPACES_REGISTRY_KEY, JSON.stringify(next));
+  storageSet(WORKSPACES_REGISTRY_KEY, JSON.stringify([summary]));
 }
 
 export function removeSavedWorkspaceEntry(workspaceId: string): void {

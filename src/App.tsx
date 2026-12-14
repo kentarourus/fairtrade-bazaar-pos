@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FlaskConical, KeyRound, ShieldAlert, UserCheck, UserX, X } from 'lucide-react';
+import { AlertTriangle, KeyRound, ShieldAlert, UserCheck, UserX, X } from 'lucide-react';
 import type { AppMode } from './types';
 import { usePosStore } from './hooks/usePosStore';
 import { useHostSync } from './hooks/useHostSync';
@@ -122,18 +122,9 @@ export function App() {
   const activeRelaySecret = getActiveSessionPassword() || undefined;
   const sessionRole = store.session?.role ?? 'admin';
 
-  // Top persistent banners (Practice Mode / Initial Pull Warning / Oversold Warning / Pending Sub-Register Approval)
+  // Top persistent banners (Initial Pull Warning / Oversold Warning / Pending Sub-Register Approval)
   const renderGlobalBanners = () => (
     <div className="no-print">
-      {store.isPracticeMode && (
-        <div className="flex items-center justify-center gap-2 bg-orange-600 px-4 py-1.5 text-center text-xs font-black text-white">
-          <FlaskConical className="h-4 w-4 shrink-0" />
-          <span>
-            練習モードで動作中（本番データ・スプレッドシートには一切影響しません）
-          </span>
-        </div>
-      )}
-
       {store.initialPullWarning && (
         <div className="flex items-center justify-between gap-2 border-b border-red-300 bg-red-600 px-4 py-2 text-xs font-bold text-white">
           <div className="flex items-center gap-2">

@@ -20,7 +20,6 @@ import type {
   SyncConflict,
 } from '../types';
 import {
-  createSampleProducts,
   DEFAULT_SETTINGS,
   resolveImpact,
 } from '../data/presets';
@@ -49,10 +48,10 @@ import {
   dbRestoreBackupAtomic,
   dbSaveSettings,
   dbSetMeta,
-  getActiveWorkspaceId,
   getPreRestoreSnapshot,
   listSavedWorkspaces,
   setActiveWorkspaceId,
+  SINGLE_WORKSPACE_ID,
   upsertSavedWorkspace,
 } from '../utils/db';
 import { getBusinessDateString } from '../utils/csv';
@@ -295,7 +294,7 @@ function computeBaseSyncState(
 
 export function usePosStore(): PosStore {
   const [loaded, setLoaded] = useState(false);
-  const [workspaceId, setWorkspaceId] = useState<string>(() => getActiveWorkspaceId());
+  const [workspaceId, setWorkspaceId] = useState<string>(SINGLE_WORKSPACE_ID);
   const [savedWorkspaces, setSavedWorkspaces] = useState<BazaarWorkspaceSummary[]>(() =>
     listSavedWorkspaces()
   );
@@ -365,7 +364,7 @@ export function usePosStore(): PosStore {
       setWorkspaceId(targetWsId);
 
       const [
-        storedProducts,
+        storedProductsRaw,
         storedSales,
         storedSettings,
         storedRoom,
@@ -373,6 +372,7 @@ export function usePosStore(): PosStore {
         storedOutbox,
         storedCashCounts,
         storedAuditLogs,
+        wasInitialized,
       ] = await Promise.all([
         dbGetAllProducts(targetWsId),
         dbGetAllSales(targetWsId),
@@ -382,14 +382,23 @@ export function usePosStore(): PosStore {
         dbGetAllOutbox(targetWsId),
         dbGetAllCashCounts(targetWsId),
         dbGetAllAuditLogs(targetWsId),
+        dbGetMeta<boolean>('initialized', targetWsId),
       ]);
 
-      // Normalize legacy session objects that predate workspaceId/channelId
+      let storedProducts = storedProductsRaw;
+      if (storedProducts.length === 0 && !wasInitialized) {
+        const seeded = createBazaarCatalogProducts();
+        await dbPutProducts(seeded, true, targetWsId);
+        await dbSetMeta('initialized', true, targetWsId);
+        storedProducts = seeded;
+      }
+
+      // Normalize legacy session objects into the single production dataset
       const normalizedSession: BazaarSession | null = storedSession
         ? {
             ...storedSession,
-            workspaceId: storedSession.workspaceId || targetWsId,
-            mode: storedSession.mode || (targetWsId === 'practice' ? 'practice' : 'production'),
+            workspaceId: targetWsId,
+            mode: 'production',
             channelId: storedSession.channelId || storedSession.passHash.slice(0, 12),
             registerId: storedSession.registerId || storedSettings.registerId || 'R1',
             role: storedSession.role === 'host' ? 'admin' : storedSession.role,
@@ -475,7 +484,7 @@ export function usePosStore(): PosStore {
   useEffect(() => {
     let active = true;
     (async () => {
-      await loadWorkspaceIntoState(getActiveWorkspaceId());
+      await loadWorkspaceIntoState(SINGLE_WORKSPACE_ID);
       if (active) setLoaded(true);
     })();
     return () => {
@@ -1680,15 +1689,6 @@ export function usePosStore(): PosStore {
     setSettings(merged);
   }, []);
 
-  const loadSampleProducts = useCallback(async () => {
-    const samples = createSampleProducts();
-    await dbPutProducts(samples, false, workspaceIdRef.current);
-    await dbSetMeta('initialized', true, workspaceIdRef.current);
-    const all = await dbGetAllProducts(workspaceIdRef.current);
-    productsRef.current = all;
-    setProducts(all);
-  }, []);
-
   const loadBazaarCatalogProducts = useCallback(async () => {
     const catalogProducts = createBazaarCatalogProducts();
     await dbPutProducts(catalogProducts, false, workspaceIdRef.current);
@@ -1697,6 +1697,8 @@ export function usePosStore(): PosStore {
     productsRef.current = sortProducts(all);
     setProducts(productsRef.current);
   }, []);
+
+  const loadSampleProducts = loadBazaarCatalogProducts;
 
   const clearAllProducts = useCallback(async () => {
     await dbClearProducts(workspaceIdRef.current);
@@ -1790,7 +1792,7 @@ export function usePosStore(): PosStore {
       writeKey?: string;
       linkSpreadsheet?: boolean;
     }): Promise<{ ok: boolean; error?: string; warning?: string }> => {
-      const mode: BazaarWorkspaceMode = params.mode ?? 'production';
+      const mode: BazaarWorkspaceMode = 'production';
       const code4 = normalizePin4(params.code4);
       if (!isValidPin4(code4)) {
         return { ok: false, error: '4桁の数字コード（0000〜9999）を入力してください。' };
@@ -1810,14 +1812,12 @@ export function usePosStore(): PosStore {
         adminPassRaw || password,
         'admin'
       );
-      const bazaarName =
-        (params.bazaarName ?? '').trim() ||
-        (mode === 'practice' ? '練習用フェアトレードバザー' : '学校フェアトレードバザー');
+      const bazaarName = (params.bazaarName ?? '').trim() || '学校フェアトレードバザー';
       const registerId = (params.registerId || 'R1').trim().toUpperCase() || 'R1';
 
-      const sheetUrl = mode === 'practice' ? '' : (params.sheetUrl ?? '').trim();
-      const writeKey = mode === 'practice' ? '' : (params.writeKey ?? '').trim();
-      const shouldLinkSheet = Boolean(mode !== 'practice' && params.linkSpreadsheet && sheetUrl);
+      const sheetUrl = (params.sheetUrl ?? '').trim();
+      const writeKey = (params.writeKey ?? '').trim();
+      const shouldLinkSheet = Boolean(params.linkSpreadsheet !== false && sheetUrl);
 
       let spreadsheetTitle: string | undefined;
       let warning: string | undefined;
@@ -1848,50 +1848,36 @@ export function usePosStore(): PosStore {
         }
       }
 
-      // Snapshot previous products ONLY if user explicitly opted to carry over products
-      const carriedProducts: Product[] =
-        params.carryOverProducts && productsRef.current.length > 0
-          ? productsRef.current.map((p) => ({
-              ...p,
-              stock: p.initialStock, // Reset stock to initialStock for the new bazaar!
-              updatedAt: Date.now(),
-            }))
-          : [];
+      // Always operate on the single unified dataset
+      const targetWsId = SINGLE_WORKSPACE_ID;
+      setActiveWorkspaceId(targetWsId);
+      workspaceIdRef.current = targetWsId;
+      setWorkspaceId(targetWsId);
 
-      // Create brand-new isolated IndexedDB workspace so old sales NEVER bleed in!
-      const newWorkspaceId =
-        mode === 'practice'
-          ? 'practice'
-          : `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const [existingProducts, existingSales, existingOutbox, existingCash, existingAudit, existingSettings] =
+        await Promise.all([
+          dbGetAllProducts(targetWsId),
+          dbGetAllSales(targetWsId),
+          dbGetAllOutbox(targetWsId),
+          dbGetAllCashCounts(targetWsId),
+          dbGetAllAuditLogs(targetWsId),
+          dbGetSettings(targetWsId),
+        ]);
 
-      setActiveWorkspaceId(newWorkspaceId);
-      workspaceIdRef.current = newWorkspaceId;
-      setWorkspaceId(newWorkspaceId);
-
-      // Clean practice workspace if restarting practice
-      if (mode === 'practice') {
-        await dbClearProducts(newWorkspaceId);
-        await dbClearSales(newWorkspaceId);
-        await dbClearOutbox(newWorkspaceId);
-        await dbSetMeta('receiptSeq', 0, newWorkspaceId);
-      }
-
-      // Production mode NEVER auto-seeds sample products; practice mode seeds sample catalog!
-      const initialProducts =
-        mode === 'practice'
-          ? createSampleProducts()
-          : carriedProducts;
-
-      if (initialProducts.length > 0) {
-        await dbPutProducts(initialProducts, true, newWorkspaceId);
+      let initialProducts = existingProducts.map((p) =>
+        p.imageDataUrl ? p : { ...p, imageDataUrl: resolveCatalogProductImage(p) }
+      );
+      if (initialProducts.length === 0) {
+        initialProducts = createBazaarCatalogProducts();
+        await dbPutProducts(initialProducts, true, targetWsId);
       }
 
       const nextSettings: BazaarSettings = {
-        ...DEFAULT_SETTINGS,
+        ...existingSettings,
         bazaarName,
         registerId,
         spreadsheet: {
-          ...DEFAULT_SETTINGS.spreadsheet,
+          ...existingSettings.spreadsheet,
           enabled: shouldLinkSheet,
           webAppUrl: shouldLinkSheet ? sheetUrl : '',
           spreadsheetTitle: shouldLinkSheet ? spreadsheetTitle : undefined,
@@ -1901,9 +1887,9 @@ export function usePosStore(): PosStore {
         },
       };
 
-      const channelId = generateChannelId();
+      const channelId = sessionRef.current?.channelId || generateChannelId();
       const nextSession: BazaarSession = {
-        workspaceId: newWorkspaceId,
+        workspaceId: targetWsId,
         mode,
         channelId,
         code4,
@@ -1917,14 +1903,14 @@ export function usePosStore(): PosStore {
       };
 
       await Promise.all([
-        dbSaveSettings(nextSettings, newWorkspaceId),
-        dbSetMeta('roomCode', code4, newWorkspaceId),
-        dbSetMeta('activeSession', nextSession, newWorkspaceId),
-        dbSetMeta('initialized', true, newWorkspaceId),
+        dbSaveSettings(nextSettings, targetWsId),
+        dbSetMeta('roomCode', code4, targetWsId),
+        dbSetMeta('activeSession', nextSession, targetWsId),
+        dbSetMeta('initialized', true, targetWsId),
       ]);
 
       upsertSavedWorkspace({
-        id: newWorkspaceId,
+        id: targetWsId,
         name: bazaarName,
         code4,
         mode,
@@ -1941,18 +1927,18 @@ export function usePosStore(): PosStore {
       setAdminElevated(true);
 
       productsRef.current = sortProducts(initialProducts);
-      salesRef.current = [];
-      outboxRef.current = [];
+      salesRef.current = existingSales;
+      outboxRef.current = existingOutbox;
       settingsRef.current = nextSettings;
       sessionRef.current = nextSession;
       cartRef.current = [];
       lastCompletedSaleRef.current = null;
 
       setProducts(productsRef.current);
-      setSales([]);
-      setCashCounts([]);
-      setAuditLogs([]);
-      setOutbox([]);
+      setSales(existingSales);
+      setCashCounts(existingCash);
+      setAuditLogs(existingAudit);
+      setOutbox(existingOutbox);
       setSettings(nextSettings);
       setRoomCode(code4);
       setSession(nextSession);
@@ -1965,19 +1951,31 @@ export function usePosStore(): PosStore {
 
       void recordAudit(
         'session_start',
-        `${mode === 'practice' ? '練習モード' : '新規バザー'}開始（コード ${code4} / ${bazaarName}）`
+        `ログイン開始（コード ${code4} / ${bazaarName}${shouldLinkSheet ? ` / シート連携済` : ''}）`
       );
 
-      // Initial sheet pull / sync (strictly inside this new isolated workspace — zero past sales!)
-      if (shouldLinkSheet && writeKey) {
-        const syncRes = await syncAllToSheet();
-        if (!syncRes.ok) {
-          warning = syncRes.error;
-          setInitialPullWarning(`初回スプレッドシート同期に失敗しました: ${syncRes.error}`);
+      // Sync safely with the single linked spreadsheet: pull authoritative sheet products first so we never clobber existing data
+      if (shouldLinkSheet) {
+        const pulled = await pullProductsFromSpreadsheet(sheetUrl, {
+          writeKey: writeKey || undefined,
+          code4,
+          passHash,
+          role: 'admin',
+        });
+        if (pulled.ok && pulled.shiftOperators?.length) {
+          await mergeShiftOperators(pulled.shiftOperators);
         }
-      } else if (shouldLinkSheet) {
-        const pulled = await pullProductsFromSheet('replace');
-        if (!pulled.ok) {
+        if (pulled.ok && pulled.products.length > 0) {
+          await applyAuthoritativeSheetProducts(pulled.products);
+          await persistSpreadsheetMeta({ lastSyncedAt: Date.now(), lastSyncError: undefined });
+          setSheetSyncState('synced');
+        } else if (writeKey) {
+          const syncRes = await syncAllToSheet();
+          if (!syncRes.ok) {
+            warning = syncRes.error;
+            setInitialPullWarning(`初回スプレッドシート同期に失敗しました: ${syncRes.error}`);
+          }
+        } else if (!pulled.ok) {
           warning = pulled.error;
           setInitialPullWarning(`初回商品データの取得に失敗しました: ${pulled.error}`);
         }
@@ -1985,7 +1983,14 @@ export function usePosStore(): PosStore {
 
       return { ok: true, warning };
     },
-    [pullProductsFromSheet, recordAudit, refreshSyncBadge, syncAllToSheet]
+    [
+      applyAuthoritativeSheetProducts,
+      mergeShiftOperators,
+      persistSpreadsheetMeta,
+      recordAudit,
+      refreshSyncBadge,
+      syncAllToSheet,
+    ]
   );
 
   const joinSyncedSession = useCallback(
@@ -2014,9 +2019,8 @@ export function usePosStore(): PosStore {
       const sheetUrl = (synced?.spreadsheetUrl || params.directSheetUrl || '').trim();
       const sheetEnabled = Boolean(sheetUrl && (synced ? synced.spreadsheetEnabled : true));
       const sheetTitle = synced?.spreadsheetTitle || params.spreadsheetTitle;
-      const mode: BazaarWorkspaceMode = synced?.mode ?? 'production';
-      const targetWsId =
-        synced?.workspaceId || `join-${code4}-${passHash.slice(0, 8)}`;
+      const mode: BazaarWorkspaceMode = 'production';
+      const targetWsId = synced?.workspaceId || SINGLE_WORKSPACE_ID;
 
       // Save read auth token if provided
       const tokenToSave = synced?.sheetAuthToken || params.sheetAuthToken || '';
@@ -2156,7 +2160,7 @@ export function usePosStore(): PosStore {
       password: string,
       targetWorkspaceId?: string
     ): Promise<{ ok: boolean; error?: string }> => {
-      const wsId = targetWorkspaceId || workspaceIdRef.current;
+      const wsId = targetWorkspaceId || SINGLE_WORKSPACE_ID;
       const saved =
         wsId === workspaceIdRef.current && sessionRef.current
           ? sessionRef.current
@@ -2188,9 +2192,12 @@ export function usePosStore(): PosStore {
       setAdminElevatedFlag(elevated);
       setAdminElevated(elevated);
       setSessionUnlocked(true);
+      if (settingsRef.current.spreadsheet.enabled && settingsRef.current.spreadsheet.webAppUrl.trim()) {
+        void pullProductsFromSheet('replace');
+      }
       return { ok: true };
     },
-    [loadWorkspaceIntoState]
+    [loadWorkspaceIntoState, pullProductsFromSheet]
   );
 
   const verifyAdminElevation = useCallback(
@@ -2332,7 +2339,7 @@ export function usePosStore(): PosStore {
       ((session.role === 'admin' || session.role === 'host') || adminElevated)
   );
 
-  const isPracticeMode = session?.mode === 'practice';
+  const isPracticeMode = false;
 
   const customerDisplayState = useMemo<CustomerDisplayState>(() => {
     const phase: CustomerDisplayState['phase'] =

@@ -26,7 +26,6 @@ import {
   Save,
   Settings,
   ShoppingCart,
-  Sparkles,
   Trash2,
   Upload,
   User,
@@ -836,30 +835,17 @@ export function AdminView({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await store.loadBazaarCatalogProducts();
-                    showToast('2026バザー商品57件（写真付き）を読み込みました');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
-                >
-                  <Package className="h-3.5 w-3.5 text-emerald-700" />
-                  2026バザー商品57件を読み込み
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await store.loadSampleProducts();
-                    showToast('実物JANコード付きサンプル商品を読み込みました');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-emerald-700" />
-                  サンプル商品を追加
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await store.loadBazaarCatalogProducts();
+                  showToast('2026バザー商品57件（写真付き）を読み込みました');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+              >
+                <Package className="h-3.5 w-3.5 text-emerald-700" />
+                2026バザー商品57件を再読込
+              </button>
             </div>
 
             {/* Group Filter Strip */}

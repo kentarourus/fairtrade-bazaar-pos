@@ -57,7 +57,7 @@ export function PreOpenCheckView({
   const invalidPriceCount = store.products.filter((p) => p.price < 1).length;
   const hasTodayFloat = savedFloat !== undefined && savedFloat >= 0;
   const cleanProductionData =
-    !store.isPracticeMode && store.sales.filter((s) => s.businessDate === today).length === 0;
+    store.sales.filter((s) => s.businessDate === today).length === 0;
 
   const handleRunScanTest = (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,16 +262,15 @@ export function PreOpenCheckView({
     },
     {
       id: 'practice',
-      title: '8. 練習データ・テスト売上確認',
+      title: '8. テスト売上混入チェック',
       ok: cleanProductionData,
-      summary: store.isPracticeMode
-        ? '現在は「練習モード」です。本番開始時はロック画面から「新規バザー（本番）」で開始してください。'
-        : store.sales.filter((s) => s.businessDate === today).length > 0
-        ? `本日の売上が既に ${store.sales.filter((s) => s.businessDate === today).length}件 あります（テスト売上が混ざっていないか確認）`
-        : '本番モード・本日売上0件のクリーンな状態です',
+      summary:
+        store.sales.filter((s) => s.businessDate === today).length > 0
+          ? `本日の売上が既に ${store.sales.filter((s) => s.businessDate === today).length}件 あります（テスト売上が混ざっていないか確認）`
+          : '本日売上0件のクリーンな状態です',
       icon: ClipboardCheck,
       action:
-        !store.isPracticeMode && store.sales.length > 0 ? (
+        store.sales.length > 0 ? (
           <button
             type="button"
             onClick={() => onGoAdmin('sales')}

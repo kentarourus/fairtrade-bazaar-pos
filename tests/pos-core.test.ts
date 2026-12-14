@@ -300,3 +300,44 @@ it('商品と一緒に受信した担当者をレジ参加直後に保存する'
     root.unmount();
   }
 });
+
+it('単一データ運用：初回起動で2026バザー57商品を読み込み、ログイン設定後も単一ワークスペースを維持する', async () => {
+  const root = createRoot(document.createElement('div'));
+  let store: ReturnType<typeof usePosStore>;
+  function Harness() {
+    store = usePosStore();
+    return null;
+  }
+  root.render(createElement(Harness));
+  try {
+    await vi.waitFor(() => expect(store?.loaded).toBe(true));
+    expect(store!.workspaceId).toBe('default');
+    expect(store!.isPracticeMode).toBe(false);
+    expect(store!.products).toHaveLength(57);
+
+    const res = await store!.startNewSession({
+      code4: '2026',
+      password: 'bazaar-pass',
+      bazaarName: '2026 国際理解バザー',
+      mode: 'practice',
+      linkSpreadsheet: false,
+    });
+    expect(res.ok).toBe(true);
+    await vi.waitFor(() => expect(store!.sessionUnlocked).toBe(true));
+    expect(store!.workspaceId).toBe('default');
+    expect(store!.session?.mode).toBe('production');
+    expect(store!.isPracticeMode).toBe(false);
+    expect(store!.products).toHaveLength(57);
+    expect(store!.savedWorkspaces).toHaveLength(1);
+    expect(store!.savedWorkspaces[0].id).toBe('default');
+
+    store!.lockSession();
+    await vi.waitFor(() => expect(store!.sessionUnlocked).toBe(false));
+    const unlock = await store!.unlockSavedSession('bazaar-pass');
+    expect(unlock.ok).toBe(true);
+    await vi.waitFor(() => expect(store!.sessionUnlocked).toBe(true));
+    expect(store!.workspaceId).toBe('default');
+  } finally {
+    root.unmount();
+  }
+});
