@@ -402,13 +402,25 @@ export function parseProductsCsvWithReport(
   const header = rows[0].map((c) => c.trim());
   const isLegacySheet =
     header[0] === '会社' && header[1] === '商品名' && header[2] === '商品番号';
-  const isNewFormat = header[0] === '会社' && header[1]?.includes('グループ');
-  const hasHeader = isLegacySheet || isNewFormat || header[0]?.includes('JAN');
+  const columns = [
+    ['会社', '仕入れ先', 'ブランド', 'メーカー'], ['商品グループ', 'グループ', '分類', 'カテゴリ'],
+    ['商品名', '品名', '名称'], ['種類(フレーバー・柄)', '種類', 'フレーバー', 'バリエーション', '色・柄', '柄'],
+    ['商品番号', '品番', 'コード'], ['JANコード', 'JAN', 'バーコード'],
+    ['単価', '単価(円)', '価格', '価格(円)', '販売価格'], ['残り在庫', '残り数量', '現在在庫', '在庫', '在庫数'],
+    ['生産国', '原産国', '産地'], ['地域', 'エリア'], ['ストーリー', '説明', 'フェアトレードストーリー'],
+    ['認証ラベル', 'ラベル', '認証'], ['仕入原価', '原価', '仕入単価', '仕入れ単価'],
+    ['初期在庫', '数量', '仕入数', '仕入れ数'], ['商品ID', 'ID'],
+  ].map((aliases) => header.findIndex((cell) => aliases.includes(cell.normalize('NFKC'))));
+  const named = columns[2] >= 0 && columns[6] >= 0;
+  const isMaster = named && columns[13] >= 0 &&
+    (!isLegacySheet || columns[14] >= 0 || columns[1] >= 0 || header.includes('初期在庫'));
+  const hasHeader = isLegacySheet || named || header[0]?.includes('JAN');
   const dataRows = hasHeader ? rows.slice(1) : rows;
   const startRowNumber = hasHeader ? 2 : 1;
 
   const products: Product[] = [];
   const issues: CsvImportIssue[] = [];
+  const seenIds = new Set<string>();
   const seenJans = new Map<string, number>();
   const duplicateJans = new Set<string>();
   const existingJanMap = new Map<string, string>();
@@ -421,10 +433,13 @@ export function parseProductsCsvWithReport(
   let lastCompany = 'その他';
   const now = Date.now();
 
-  dataRows.forEach((cols, index) => {
+  dataRows.forEach((raw, index) => {
+    const cols = named && (!isLegacySheet || isMaster)
+      ? columns.map((col) => raw[col] ?? '')
+      : raw;
     const rowNumber = startRowNumber + index;
 
-    if (isLegacySheet) {
+    if (isLegacySheet && !isMaster) {
       const comp = (cols[0] ?? '').trim();
       if (comp) lastCompany = comp;
       const name = (cols[1] ?? '').trim();
@@ -499,7 +514,8 @@ export function parseProductsCsvWithReport(
     const jan = normalizeJan(rawJan);
     const priceRaw = (cols[6] ?? '').replace(/[^\d.-]/g, '');
     const price = Math.round(Number(priceRaw) || 0);
-    const stockRaw = (cols[7] ?? '').replace(/[^\d.-]/g, '');
+    const initialRaw = isMaster ? cols[13].replace(/[^\d.-]/g, '') : '';
+    const stockRaw = (cols[7]?.trim() || initialRaw).replace(/[^\d.-]/g, '');
     const stock = Math.max(0, Math.round(Number(stockRaw) || 0));
     const countryInput = (cols[8] ?? '').trim() || '世界の生産地';
     const regionInput = (cols[9] ?? '').trim();
@@ -514,7 +530,7 @@ export function parseProductsCsvWithReport(
         rowNumber,
         level: 'error',
         message: '商品名が空欄です。',
-        hint: '3列目（商品名）を入力してください。',
+        hint: '商品名を入力してください。',
       });
       return;
     }
@@ -524,7 +540,7 @@ export function parseProductsCsvWithReport(
         rowNumber,
         level: 'error',
         message: `「${name}」にJANコードも商品番号もありません。`,
-        hint: '5列目（商品番号）または6列目（JANコード）を入力してください。',
+        hint: '商品番号またはJANコードを入力してください。',
       });
       return;
     }
@@ -534,11 +550,22 @@ export function parseProductsCsvWithReport(
         rowNumber,
         level: 'error',
         message: `「${name}」の価格が1円未満（${price}円）です。`,
-        hint: '7列目（価格）に1円以上の数値を入力してください。',
+        hint: '価格または単価の列に1円以上の数値を入力してください。',
       });
       return;
     }
 
+    const id = isMaster ? cols[14].trim() : '';
+    if ((id && seenIds.has(id)) || !Number.isFinite(Number(initialRaw))) {
+      skipped++;
+      issues.push({
+        rowNumber,
+        level: 'error',
+        message: !Number.isFinite(Number(initialRaw)) ? '初期在庫が不正です。' : `商品ID「${id}」が重複しています。`,
+        hint: '初期在庫には数値を、商品IDには商品ごとに異なる値を入力してください。',
+      });
+      return;
+    }
     if (jan) {
       if (seenJans.has(jan)) {
         duplicateJans.add(jan);
@@ -579,6 +606,7 @@ export function parseProductsCsvWithReport(
       }
     }
 
+    if (id) seenIds.add(id);
     const preset = getCountryPreset('', countryInput);
     const badges = rawBadges
       ? (rawBadges
@@ -588,7 +616,7 @@ export function parseProductsCsvWithReport(
       : (['fairtrade'] as CertificationBadgeId[]);
 
     products.push({
-      id: `csv-${jan || productCode}-${Math.random().toString(36).slice(2, 6)}`,
+      id: id || `csv-${jan || productCode}-${Math.random().toString(36).slice(2, 6)}`,
       jan,
       productCode: productCode || undefined,
       company,
@@ -597,7 +625,7 @@ export function parseProductsCsvWithReport(
       name,
       price,
       costPrice,
-      initialStock: stock,
+      initialStock: initialRaw ? Math.max(0, Math.round(Number(initialRaw))) : stock,
       stock,
       category: group.includes('チョコ') ? 'チョコレート' : group,
       countryCode: preset.code,
@@ -616,7 +644,7 @@ export function parseProductsCsvWithReport(
     skipped,
     issues,
     duplicateJans: Array.from(duplicateJans),
-    formatLabel: isLegacySheet ? '昨年の商品表形式' : '標準POS形式',
+    formatLabel: isMaster ? '商品マスタ・在庫' : isLegacySheet ? '昨年の商品表形式' : '標準POS形式',
   };
 }
 

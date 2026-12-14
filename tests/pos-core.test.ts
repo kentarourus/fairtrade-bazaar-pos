@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { usePosStore } from '../src/hooks/usePosStore';
+import { describe, expect, it, vi } from 'vitest';
 import type { Product, SaleRecord } from '../src/types';
 import {
   dbCancelSaleAtomic,
   dbCommitSaleAtomic,
+  dbGetSettings,
   dbGetAllProducts,
   dbGetAllSales,
   dbPutProducts,
@@ -258,4 +262,41 @@ describe('POS Core: Checkout, Cancellation, Workspace Isolation, Backup & Cash C
     const wrong = await decryptSessionPayload('2026', 'wrong', blob!);
     expect(wrong).toBeNull();
   });
+});
+
+
+it('旧商品表の会社名を引き継ぎ、商品マスタの重複ID・不正な初期在庫を除外する', () => {
+  const legacy = parseProductsCsvWithReport('会社,商品名,商品番号,数量,単価,販売数,残数\nA,紅茶,T1,10,500,3,7\n,コーヒー,T2,8,600,2,6');
+  expect(legacy.products[1]).toMatchObject({ company: 'A', stock: 6, initialStock: 8 });
+  const master = parseProductsCsvWithReport('商品ID,商品名,商品番号,初期在庫,単価\n1,紅茶,T1,10,500\n1,コーヒー,T2,5,600\n2,バッグ,B1,1.2.3,800');
+  expect(master.products).toHaveLength(1);
+  expect(master.issues.map(issue => issue.rowNumber)).toEqual([3, 4]);
+});
+
+it('商品と一緒に受信した担当者をレジ参加直後に保存する', async () => {
+  const root = createRoot(document.createElement('div'));
+  let store: ReturnType<typeof usePosStore>;
+  function Register() {
+    store = usePosStore();
+    return null;
+  }
+  root.render(createElement(Register));
+  try {
+    await vi.waitFor(() => expect(store?.loaded).toBe(true));
+    const workspaceId = `register-${Date.now()}`;
+    const result = await store!.joinSyncedSession({
+      code4: '0123', password: 'test-pass', role: 'register', initialProducts: [makeProduct()],
+      syncedPayload: {
+        workspaceId, mode: 'production', channelId: 'test', code4: '0123', bazaarName: 'テスト',
+        subtitle: '', welcomeMessage: '', spreadsheetUrl: '', spreadsheetEnabled: false,
+        operators: [' 佐藤 ', '鈴木', '佐藤', ''],
+      },
+    });
+    expect(result.ok).toBe(true);
+    const saved = await dbGetSettings(workspaceId);
+    expect(saved.operators.filter(name => name === '佐藤' || name === '鈴木')).toEqual(['佐藤', '鈴木']);
+    await vi.waitFor(() => expect(store.settings.operators).toEqual(saved.operators));
+  } finally {
+    root.unmount();
+  }
 });

@@ -430,6 +430,7 @@ export function SessionGateView({
       spreadsheetTitle: verified.spreadsheetName,
       initialProducts: verified.products,
       syncedPayload: {
+        operators: joinRole === 'register' ? verified.shiftOperators : undefined,
         workspaceId: `sheet-${code4}-${passHash.slice(0, 8)}`,
         mode: 'production',
         channelId: passHash.slice(0, 12),

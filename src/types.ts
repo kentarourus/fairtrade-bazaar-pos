@@ -192,6 +192,7 @@ export interface BazaarSession {
 }
 
 export interface SessionSyncPayload {
+  operators?: string[];
   workspaceId: string;
   mode: BazaarWorkspaceMode;
   channelId: string;

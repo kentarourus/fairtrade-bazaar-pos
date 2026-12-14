@@ -314,7 +314,59 @@ function reconcileStockFromMenu() {
 
 function importManualRegisterFromMenu() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  importManualRegister_(ss);
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+    const result = importManualRegister_(ss);
+    ss.toast(result.ok
+      ? '取込 ' + result.importedCount + '件、保留 ' + (result.skippedCount || 0) + '件。保留理由はQ列をご確認ください。'
+      : result.error, '手入力レジ', 8);
+  } catch (err) {
+    ss.toast(String(err), '手入力レジの取込エラー', 10);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ensureProductFormulas_(sheet, row, cols, salesCols) {
+  if (cols.expectedTotal && cols.price && cols.initialStock) {
+    const total = sheet.getRange(row, cols.expectedTotal);
+    if (!total.getFormula()) total.setFormulaR1C1('=RC' + cols.price + '*RC' + cols.initialStock);
+  }
+  if (!salesCols || !cols.name || !cols.variant || !salesCols.name || !salesCols.variant || !salesCols.status) return;
+  const range = function (col) { return "'" + SHEET_SALES + "'!C" + col; };
+  const criteria = ',' + range(salesCols.status) + ',"売上完了",' + range(salesCols.name) +
+    ',RC' + cols.name + ',' + range(salesCols.variant) + ',RC' + cols.variant;
+  function fill(target, source) {
+    if (!target || !source) return;
+    const cell = sheet.getRange(row, target);
+    if (!cell.getFormula() && cell.getValue() === '') {
+      cell.setFormulaR1C1('=SUMIFS(' + range(source) + criteria + ')');
+    }
+  }
+  fill(cols.soldQty, salesCols.quantity);
+  fill(cols.revenue, salesCols.subtotal);
+}
+
+function normalizeBusinessDate_(value) {
+  if (value instanceof Date) return formatDateTime_(value.getTime()).slice(0, 10).replace(/\//g, '-');
+  const text = String(value || '').trim();
+  const parts = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  return parts ? parts[1] + '-' + parts[2].padStart(2, '0') + '-' + parts[3].padStart(2, '0') : text;
+}
+
+function normalizeEditedDates_(range, column, firstRow, lastRow) {
+  if (!column || column < range.getColumn() || column >= range.getColumn() + range.getNumColumns()) return;
+  const sheet = range.getSheet();
+  const end = Math.min(lastRow, range.getLastRow(), sheet.getLastRow());
+  for (let row = Math.max(firstRow, range.getRow()); row <= end; row++) {
+    const cell = sheet.getRange(row, column);
+    const value = cell.getValue();
+    const date = normalizeBusinessDate_(value);
+    if (date !== value && /^\d{4}-\d{2}-\d{2}$/.test(date) && !cell.getFormula()) {
+      cell.setNumberFormat('@').setValue(date);
+    }
+  }
 }
 
 function onEdit(e) {
@@ -322,39 +374,51 @@ function onEdit(e) {
     if (!e || !e.range) return;
     const sheet = e.range.getSheet();
     const sheetName = sheet.getName();
-    const row = e.range.getRow();
-    if (row < 2) return;
+    const row = Math.max(2, e.range.getRow());
+    if (e.range.getLastRow() < row) return;
+    if (sheetName === SHEET_MANUAL_REG) {
+      normalizeEditedDates_(e.range, 3, 2, 2);
+      normalizeEditedDates_(e.range, 2, 6, 105);
+      return;
+    }
+    if (sheetName === '全体収支・精算まとめ') {
+      normalizeEditedDates_(e.range, 1, 15, 18);
+      return;
+    }
 
     const ss = sheet.getParent();
 
     if (sheetName === SHEET_PRODUCTS) {
       const colMap = resolveColumnMap_(sheet, PRODUCT_COL_ALIASES);
-      if (colMap.initialStock && colMap.stock && e.range.getColumn() === colMap.initialStock) {
-        const stockCell = sheet.getRange(row, colMap.stock);
-        if (!stockCell.getFormula()) {
-          const curStockVal = stockCell.getValue();
-          const newInit = parseNumber_(e.value);
-          const oldInit = parseNumber_(e.oldValue);
-          if (curStockVal === '' || curStockVal === null) {
-            stockCell.setValue(newInit);
-          } else if (e.oldValue !== undefined && e.oldValue !== '' && !isNaN(oldInit)) {
-            const delta = newInit - oldInit;
-            stockCell.setValue(Math.max(0, parseNumber_(curStockVal) + delta));
+      const salesSheet = ss.getSheetByName(SHEET_SALES);
+      const salesCols = salesSheet && resolveColumnMap_(salesSheet, SALES_COL_ALIASES);
+      const single = e.range.getNumRows() === 1 && e.range.getNumColumns() === 1;
+      for (let r = row; r <= e.range.getLastRow(); r++) {
+        const name = colMap.name && String(sheet.getRange(r, colMap.name).getValue() || '').trim();
+        if (!name || isSummaryOrCoinRow_(name)) continue;
+        if (colMap.initialStock && colMap.stock) {
+          const stock = sheet.getRange(r, colMap.stock);
+          const initial = sheet.getRange(r, colMap.initialStock).getValue();
+          if (initial !== '' && !stock.getFormula()) {
+            const current = stock.getValue();
+            if (current === '') {
+              stock.setValue(parseNumber_(initial));
+            } else if (single && e.range.getColumn() === colMap.initialStock && e.oldValue !== undefined) {
+              stock.setValue(Math.max(0, parseNumber_(current) + parseNumber_(initial) - parseNumber_(e.oldValue)));
+            }
           }
         }
-      }
-      if (colMap.id && colMap.name) {
-        const nameVal = String(sheet.getRange(row, colMap.name).getValue() || '').trim();
-        const idCell = sheet.getRange(row, colMap.id);
-        if (nameVal && !String(idCell.getValue() || '').trim() && !isSummaryOrCoinRow_(nameVal)) {
-          idCell.setValue('sheet-' + Date.now() + '-' + row);
+        if (colMap.id) {
+          const id = sheet.getRange(r, colMap.id);
+          if (!id.getValue()) id.setValue('sheet-' + Date.now() + '-' + r);
         }
-      }
-      if (colMap.updatedAt) {
-        safeSetCellValue_(sheet, row, colMap.updatedAt, Date.now());
+        ensureProductFormulas_(sheet, r, colMap, salesCols);
+        safeSetCellValue_(sheet, r, colMap.updatedAt, Date.now());
       }
       recalculateDerivedViews_(ss);
     } else if (sheetName === SHEET_SALES) {
+      const salesCols = resolveColumnMap_(sheet, SALES_COL_ALIASES);
+      normalizeEditedDates_(e.range, salesCols.businessDate, 2, sheet.getLastRow());
       recalculateProductSalesColsFromHistory_(ss);
       recalculateDerivedViews_(ss);
     }
@@ -691,6 +755,7 @@ function doPost(e) {
         ok: imported.ok,
         spreadsheetName: ss.getName(),
         importedCount: imported.importedCount || 0,
+        skippedCount: imported.skippedCount || 0,
         oversoldWarnings: imported.oversoldWarnings || [],
         products: imported.products || readProductsFromSheet_(ss),
         error: imported.error,
@@ -850,7 +915,9 @@ function findProductRow_(sheet, colMap, criteria) {
   }
   if (targetName && colMap.name) {
     for (let i = 0; i < rows.length; i++) {
-      if (String(rows[i][colMap.name - 1] || '').trim() === targetName) return i + 2;
+      if (String(rows[i][colMap.name - 1] || '').trim() !== targetName) continue;
+      if (colMap.variant && String(rows[i][colMap.variant - 1] || '').trim() !== String(criteria.variant || '').trim()) continue;
+      return i + 2;
     }
   }
   return -1;
@@ -864,6 +931,7 @@ function upsertSingleProductRow_(ss, product, options) {
     jan: product.jan,
     productCode: product.productCode,
     name: product.name,
+    variant: product.variant,
   });
 
   if (existingRow !== -1) {
@@ -888,13 +956,7 @@ function upsertSingleProductRow_(ss, product, options) {
       safeSetCellValue_(sheet, existingRow, colMap.costPrice, Number(product.costPrice || 0), '¥#,##0');
     }
     safeSetCellValue_(sheet, existingRow, colMap.initialStock, Number(product.initialStock || 0));
-    safeSetCellValue_(
-      sheet,
-      existingRow,
-      colMap.expectedTotal,
-      Number(product.price || 0) * Number(product.initialStock || 0),
-      '¥#,##0'
-    );
+    ensureProductFormulas_(sheet, existingRow, colMap);
     safeSetCellValue_(sheet, existingRow, colMap.stock, Number(product.stock || 0));
     safeSetCellValue_(sheet, existingRow, colMap.countryName, product.countryName || '');
     safeSetCellValue_(sheet, existingRow, colMap.region, product.region || '');
@@ -924,10 +986,7 @@ function upsertSingleProductRow_(ss, product, options) {
   setAt(colMap.price, Number(product.price || 0));
   setAt(colMap.costPrice, Number(product.costPrice || 0));
   setAt(colMap.initialStock, Number(product.initialStock || 0));
-  setAt(colMap.expectedTotal, Number(product.price || 0) * Number(product.initialStock || 0));
-  setAt(colMap.soldQty, 0);
   setAt(colMap.stock, Number(product.stock || 0));
-  setAt(colMap.revenue, 0);
   setAt(colMap.countryName, product.countryName || '');
   setAt(colMap.region, product.region || '');
   setAt(colMap.story, product.story || '');
@@ -939,6 +998,8 @@ function upsertSingleProductRow_(ss, product, options) {
   if (colMap.productCode) sheet.getRange(nextRow, colMap.productCode).setNumberFormat('@');
   if (colMap.jan) sheet.getRange(nextRow, colMap.jan).setNumberFormat('@');
   sheet.getRange(nextRow, 1, 1, lastCol).setValues([newRow]);
+  const salesSheet = getOrCreateSheet_(ss, SHEET_SALES, SALES_DEFAULT_HEADERS);
+  ensureProductFormulas_(sheet, nextRow, colMap, salesSheet && resolveColumnMap_(salesSheet, SALES_COL_ALIASES));
   if (colMap.price) sheet.getRange(nextRow, colMap.price).setNumberFormat('¥#,##0');
   if (colMap.costPrice) sheet.getRange(nextRow, colMap.costPrice).setNumberFormat('¥#,##0');
   if (colMap.expectedTotal) sheet.getRange(nextRow, colMap.expectedTotal).setNumberFormat('¥#,##0');
@@ -986,6 +1047,7 @@ function applyStockDeltaForSale_(ss, sale, direction, existingLastRow) {
       jan: item.jan,
       productCode: item.productCode,
       name: item.name,
+      variant: item.variant,
     });
 
     if (row === -1 || row > existingLastRow) return;
@@ -1068,7 +1130,7 @@ function appendSaleIfMissing_(ss, sale) {
   const lastCol = Math.max(sheet.getLastColumn(), SALES_DEFAULT_HEADERS.length);
   const statusLabel = sale.status === 'cancelled' ? '取消済' : '売上完了';
   const dt = formatDateTime_(sale.timestamp);
-  const bDate = sale.businessDate || dt.slice(0, 10).replace(/\//g, '-');
+  const bDate = normalizeBusinessDate_(sale.businessDate) || dt.slice(0, 10).replace(/\//g, '-');
 
   const rows = items.map(function (item, idx) {
     const row = new Array(lastCol).fill('');
@@ -1098,6 +1160,7 @@ function appendSaleIfMissing_(ss, sale) {
   });
 
   const startRow = sheet.getLastRow() + 1;
+  if (colMap.businessDate) sheet.getRange(startRow, colMap.businessDate, rows.length, 1).setNumberFormat('@');
   if (colMap.productCode) sheet.getRange(startRow, colMap.productCode, rows.length, 1).setNumberFormat('@');
   if (colMap.jan) sheet.getRange(startRow, colMap.jan, rows.length, 1).setNumberFormat('@');
   sheet.getRange(startRow, 1, rows.length, lastCol).setValues(rows);
@@ -1163,8 +1226,9 @@ function recalculateProductSalesColsFromHistory_(ss) {
         revByCode[item.productCode] = (revByCode[item.productCode] || 0) + sub;
       }
       if (item.name) {
-        soldByName[item.name] = (soldByName[item.name] || 0) + q;
-        revByName[item.name] = (revByName[item.name] || 0) + sub;
+        const key = JSON.stringify([item.name, item.variant || '']);
+        soldByName[key] = (soldByName[key] || 0) + q;
+        revByName[key] = (revByName[key] || 0) + sub;
       }
     });
   });
@@ -1181,6 +1245,8 @@ function recalculateProductSalesColsFromHistory_(ss) {
     const jan = colMap.jan ? normalizeJan_(r[colMap.jan - 1]) : '';
     const code = colMap.productCode ? String(r[colMap.productCode - 1] || '').trim() : '';
 
+    const variant = colMap.variant ? String(r[colMap.variant - 1] || '').trim() : '';
+    const key = JSON.stringify([name, variant]);
     let sold = 0;
     let rev = 0;
     if (jan && soldByJan[jan] !== undefined) {
@@ -1189,9 +1255,9 @@ function recalculateProductSalesColsFromHistory_(ss) {
     } else if (code && soldByCode[code] !== undefined) {
       sold = soldByCode[code];
       rev = revByCode[code];
-    } else if (soldByName[name] !== undefined) {
-      sold = soldByName[name];
-      rev = revByName[name];
+    } else if (soldByName[key] !== undefined) {
+      sold = soldByName[key];
+      rev = revByName[key];
     }
 
     safeSetCellValue_(pSheet, i + 2, colMap.soldQty, sold);
@@ -1219,46 +1285,29 @@ function recalculateDerivedViews_(ss) {
   gSheet.getRange(1, 1, 1, gHeaders.length).setValues([gHeaders]);
   styleHeaderRow_(gSheet, gHeaders.length);
 
-  const soldByProd = {};
-  const revByProd = {};
-  sales.forEach(function (sale) {
-    if (sale.status !== 'completed') return;
-    (sale.items || []).forEach(function (item) {
-      const matched = products.find(function (p) {
-        return (
-          (item.jan && p.jan === item.jan) ||
-          (item.productCode && p.productCode === item.productCode) ||
-          p.name === item.name
-        );
-      });
-      if (!matched) return;
-      soldByProd[matched.id] = (soldByProd[matched.id] || 0) + Number(item.quantity || 0);
-      revByProd[matched.id] = (revByProd[matched.id] || 0) + Number(item.subtotal || 0);
-    });
-  });
-
   const groupMap = {};
-  products.forEach(function (p) {
-    const company = p.company || 'その他';
-    const group = p.group || 'その他';
-    const key = company + '||' + group;
+  function groupFor(item) {
+    const company = item.company || 'その他';
+    const group = item.group || 'その他';
+    const key = JSON.stringify([company, group]);
     if (!groupMap[key]) {
-      groupMap[key] = {
-        company: company,
-        group: group,
-        variants: 0,
-        initialStock: 0,
-        sold: 0,
-        remaining: 0,
-        revenue: 0,
-      };
+      groupMap[key] = { company, group, variants: 0, initialStock: 0, sold: 0, remaining: 0, revenue: 0 };
     }
-    const g = groupMap[key];
+    return groupMap[key];
+  }
+  products.forEach(function (p) {
+    const g = groupFor(p);
     g.variants += 1;
     g.initialStock += Number(p.initialStock || 0);
-    g.sold += soldByProd[p.id] || 0;
     g.remaining += Number(p.stock || 0);
-    g.revenue += revByProd[p.id] || 0;
+  });
+  sales.forEach(function (sale) {
+    if (sale.status !== 'completed') return;
+    sale.items.forEach(function (item) {
+      const g = groupFor(item);
+      g.sold += item.quantity;
+      g.revenue += item.subtotal;
+    });
   });
 
   const gRows = [];
@@ -1490,11 +1539,7 @@ function readSalesFromSheet_(ss) {
     const receiptNo = String(getVal(colMap.receiptNo) || '').trim();
     const registerId = String(getVal(colMap.registerId) || '').trim() || 'R1';
     const operatorName = String(getVal(colMap.operatorName) || '').trim() || '';
-    const businessDateRaw = getVal(colMap.businessDate);
-    const businessDate =
-      businessDateRaw instanceof Date
-        ? Utilities.formatDate(businessDateRaw, Session.getScriptTimeZone() || 'Asia/Tokyo', 'yyyy-MM-dd')
-        : String(businessDateRaw || '').trim();
+    const businessDate = normalizeBusinessDate_(getVal(colMap.businessDate));
     const dtVal = getVal(colMap.dateTime);
     const statusRaw = String(getVal(colMap.status) || '').trim();
     const company = String(getVal(colMap.company) || '').trim() || 'その他';
@@ -1650,17 +1695,13 @@ function importManualRegister_(ss) {
   const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
   const existingProductLastRow = pSheet.getLastRow();
   const existingProducts = readProductsFromSheet_(ss);
-  const byProductCode = {};
+  const byProductCode = Object.create(null);
   existingProducts.forEach(function (p) {
     if (p.productCode) byProductCode[String(p.productCode).trim()] = p;
   });
 
   const lastCol = Math.max(17, sheet.getLastColumn());
-  const defaultDateRaw = sheet.getRange(2, 3).getValue();
-  const defaultDate =
-    defaultDateRaw instanceof Date
-      ? formatDateTime_(defaultDateRaw.getTime()).slice(0, 10).replace(/\//g, '-')
-      : String(defaultDateRaw || '').trim() || formatDateTime_(Date.now()).slice(0, 10).replace(/\//g, '-');
+  const defaultDate = normalizeBusinessDate_(sheet.getRange(2, 3).getValue()) || normalizeBusinessDate_(formatDateTime_(Date.now()).slice(0, 10));
 
   const ptDefaultPrices = [534, 972, 560, 1188, 259];
   const priceRow = sheet.getRange(4, 4, 1, 5).getValues()[0];
@@ -1678,20 +1719,21 @@ function importManualRegister_(ss) {
 
   const rows = sheet.getRange(6, 1, lastRow - 5, lastCol).getValues();
   let importedCount = 0;
+  let skippedCount = 0;
   const oversoldWarnings = [];
 
   for (let i = 0; i < rows.length; i++) {
     const rNum = 6 + i;
     const row = rows[i];
     const importedStatus = String(row[16] || '').trim();
-    if (importedStatus) continue;
+    if (importedStatus && importedStatus !== '⚠️未登録番号あり') continue;
 
     const qtys = [0, 1, 2, 3, 4].map(function (idx) {
       return Math.max(0, Math.round(parseNumber_(row[3 + idx])));
     });
     const codes = [8, 9, 10]
       .map(function (cIdx) {
-        return String(row[cIdx] || '').trim();
+        return String(row[cIdx] ?? '').trim();
       })
       .filter(Boolean);
     const otherAmt = Math.max(0, Math.round(parseNumber_(row[11])));
@@ -1702,7 +1744,15 @@ function importManualRegister_(ss) {
       }) ||
       codes.length > 0 ||
       otherAmt > 0;
-    if (!hasInput) continue;
+    if (!hasInput) {
+      if (importedStatus) sheet.getRange(rNum, 17).setValue('');
+      continue;
+    }
+    if (codes.some(function (code) { return !byProductCode[code]; })) {
+      sheet.getRange(rNum, 17).setValue('⚠️未登録番号あり');
+      skippedCount++;
+      continue;
+    }
 
     const items = [];
     qtys.forEach(function (q, idx) {
@@ -1725,20 +1775,19 @@ function importManualRegister_(ss) {
 
     codes.forEach(function (code) {
       const matched = byProductCode[code];
-      const unitPrice = matched ? Number(matched.price || 0) : 0;
       items.push({
-        productId: matched ? matched.id : 'manual-code-' + code,
-        jan: matched ? matched.jan || '' : '',
+        productId: matched.id,
+        jan: matched.jan || '',
         productCode: code,
-        company: matched ? matched.company : 'シャプラニール',
-        group: matched ? matched.group : '手入力雑貨',
-        variant: matched ? matched.variant || '' : '',
-        name: matched ? matched.name : '商品番号 ' + code,
-        price: unitPrice,
+        company: matched.company,
+        group: matched.group,
+        variant: matched.variant || '',
+        name: matched.name,
+        price: matched.price,
         quantity: 1,
-        subtotal: unitPrice,
-        countryName: matched ? matched.countryName || '' : '',
-        category: matched ? matched.group : '手入力雑貨',
+        subtotal: matched.price,
+        countryName: matched.countryName || '',
+        category: matched.group,
       });
     });
 
@@ -1763,11 +1812,7 @@ function importManualRegister_(ss) {
     }, 0);
     const receivedAmt = Math.max(0, Math.round(parseNumber_(row[13])));
     const noNum = Math.round(parseNumber_(row[0])) || (rNum - 5);
-    const bDateRaw = row[1];
-    const bDate =
-      bDateRaw instanceof Date
-        ? formatDateTime_(bDateRaw.getTime()).slice(0, 10).replace(/\//g, '-')
-        : String(bDateRaw || '').trim() || defaultDate;
+    const bDate = normalizeBusinessDate_(row[1]) || defaultDate;
     const operatorName = String(row[2] || '').trim() || '手入力レジ';
     const ts = Date.parse(bDate + 'T12:00:00+09:00') || Date.now();
 
@@ -1802,6 +1847,7 @@ function importManualRegister_(ss) {
   return {
     ok: true,
     importedCount: importedCount,
+    skippedCount: skippedCount,
     oversoldWarnings: oversoldWarnings,
     products: readProductsFromSheet_(ss),
   };

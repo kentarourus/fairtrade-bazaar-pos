@@ -113,7 +113,7 @@ async function generateTemplate() {
     [
       '緊急時・予備',
       'PC手入力レジの活用＆履歴取込',
-      '端末バッテリー切れ等でタブレットが使えない時は「手入力レジ（予備・PC用）」タブでレジ計算（自動価格参照・お釣り計算）が可能です。復旧後、上部メニュー「🛒 フェアトレードPOS → 予備の手入力レジ（未取込分）を売上履歴へ反映」を押すと二重計上なしで統合されます。',
+      '端末バッテリー切れ等でタブレットが使えない時は「手入力レジ（予備・PC用）」タブでレジ計算（自動価格参照・お釣り計算）が可能です。復旧後、上部メニュー「🛒 フェアトレードPOS → 予備の手入力レジ（未取込分）を売上履歴へ反映」を押すと統合されます。Q列に未登録番号の警告が出た行は、番号を直して再度取り込んでください。',
     ],
   ];
 
@@ -436,12 +436,12 @@ async function generateTemplate() {
 
   const kpiRows = [
     ['予定販売総額（初期在庫×単価）', { formula: "SUM('商品マスタ・在庫'!$J$2:$J$500)", result: 0 }, '円', '納品全数が定価で売れた場合の合計', '¥#,##0'],
-    ['① POS実売上合計（売上履歴）', { formula: `SUMIFS('売上履歴'!$O$2:$O$5000,'売上履歴'!$F$2:$F$5000,"売上完了")`, result: 0 }, '円', 'POSアプリで会計完了した売上', '¥#,##0'],
+    ['① POS実売上合計（売上履歴）', { formula: `SUMIFS('売上履歴'!$O$2:$O$5000,'売上履歴'!$F$2:$F$5000,"売上完了")`, result: 0 }, '円', '手入力取込分を含む完了明細の小計', '¥#,##0'],
     ['② 予備・手入力レジ（未取込分）', { formula: `SUMIFS('手入力レジ（予備・PC用）'!$M$6:$M$105,'手入力レジ（予備・PC用）'!$Q$6:$Q$105,"")`, result: 0 }, '円', 'GAS取込済行は二重計上を自動除外', '¥#,##0'],
     ['実売上 総合計（①＋②）', { formula: 'B5+B6', result: 0 }, '円', 'バザー全体の確定売上金額', '¥#,##0'],
     ['売上達成率（実売上 ÷ 予定総額）', { formula: 'IF(B4>0,B7/B4,0)', result: 0 }, '%', '金額ベースの消化率', '0.0%'],
     ['初期在庫 総点数', { formula: "SUM('商品マスタ・在庫'!$I$2:$I$500)", result: 0 }, '点', '登録全商品の初期在庫合計', '#,##0'],
-    ['販売済 総点数（POS売上履歴）', { formula: "SUM('商品マスタ・在庫'!$K$2:$K$500)", result: 0 }, '点', '商品マスタ「販売数」の合計', '#,##0'],
+    ['販売済 総点数（POS売上履歴）', { formula: "SUMIFS('売上履歴'!$N$2:$N$5000,'売上履歴'!$F$2:$F$5000,\"売上完了\")", result: 0 }, '点', '手入力取込分を含む完了明細の数量', '#,##0'],
     ['残り在庫 総点数', { formula: "SUM('商品マスタ・在庫'!$L$2:$L$500)", result: 0 }, '点', '商品マスタ「残り在庫」の合計', '#,##0'],
   ];
 
@@ -497,6 +497,7 @@ async function generateTemplate() {
     const row = summary.getRow(rNum);
     row.height = 22;
     row.getCell(1).value = dt;
+    row.getCell(1).numFmt = '@';
     row.getCell(2).value = {
       formula: `SUMIFS('売上履歴'!$N$2:$N$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$D$2:$D$5000,A${rNum})`,
       result: 0,
@@ -722,9 +723,19 @@ async function generateTemplate() {
     row.getCell(2).value = { formula: `COUNTIF('商品マスタ・在庫'!$A$2:$A$500,A${r})`, result: 0 };
     row.getCell(3).value = { formula: `SUMIF('商品マスタ・在庫'!$A$2:$A$500,A${r},'商品マスタ・在庫'!$I$2:$I$500)`, result: 0 };
     row.getCell(4).value = { formula: `SUMIF('商品マスタ・在庫'!$A$2:$A$500,A${r},'商品マスタ・在庫'!$J$2:$J$500)`, result: 0 };
-    row.getCell(6).value = { formula: `SUMIF('商品マスタ・在庫'!$A$2:$A$500,A${r},'商品マスタ・在庫'!$K$2:$K$500)`, result: 0 };
+    row.getCell(6).value = {
+      formula: orgName === 'その他'
+        ? 'B10-SUM(F27:F28)'
+        : `SUMIFS('売上履歴'!$N$2:$N$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$G$2:$G$5000,A${r})`,
+      result: 0,
+    };
     row.getCell(7).value = { formula: `SUMIF('商品マスタ・在庫'!$A$2:$A$500,A${r},'商品マスタ・在庫'!$L$2:$L$500)`, result: 0 };
-    row.getCell(8).value = { formula: `SUMIF('商品マスタ・在庫'!$A$2:$A$500,A${r},'商品マスタ・在庫'!$M$2:$M$500)`, result: 0 };
+    row.getCell(8).value = {
+      formula: orgName === 'その他'
+        ? 'B5-SUM(H27:H28)'
+        : `SUMIFS('売上履歴'!$O$2:$O$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$G$2:$G$5000,A${r})`,
+      result: 0,
+    };
     row.getCell(9).value = { formula: `IF(C${r}>0,F${r}/C${r},0)`, result: 0 };
 
     for (let c = 1; c <= 9; c++) {
@@ -840,15 +851,15 @@ async function generateTemplate() {
       p[1], // B: 商品グループ
       p[2], // C: 商品名
       p[3], // D: 種類
-      p[4], // E: 商品番号
+      p[4] || (p[5] ? '' : `PT-${1000 + idx}`), // E: JANのない見本用の店内番号
       p[5], // F: JANコード
       price, // G: 単価
       p[7], // H: 仕入原価
       initStock, // I: 初期在庫
       { formula: `G${rNum}*I${rNum}`, result: price * initStock }, // J: 予定総額
-      { formula: `SUMIFS('売上履歴'!$N$2:$N$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$I$2:$I$5000,C${rNum})`, result: 0 }, // K: 販売数
+      { formula: `SUMIFS('売上履歴'!$N$2:$N$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$I$2:$I$5000,C${rNum},'売上履歴'!$J$2:$J$5000,D${rNum})`, result: 0 }, // K: 販売数
       initStock, // L: 残り在庫
-      { formula: `SUMIFS('売上履歴'!$O$2:$O$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$I$2:$I$5000,C${rNum})`, result: 0 }, // M: 売上金額
+      { formula: `SUMIFS('売上履歴'!$O$2:$O$5000,'売上履歴'!$F$2:$F$5000,"売上完了",'売上履歴'!$I$2:$I$5000,C${rNum},'売上履歴'!$J$2:$J$5000,D${rNum})`, result: 0 }, // M: 売上金額
       p[9], // N: 生産国
       p[10], // O: 地域
       p[11], // P: ストーリー
@@ -1008,6 +1019,7 @@ async function generateTemplate() {
     sSheet.getColumn(i + 1).width = w;
   });
   for (let r = 2; r <= 200; r++) {
+    sSheet.getCell(r, 4).numFmt = '@';
     sSheet.getCell(r, 11).numFmt = '@';
     sSheet.getCell(r, 12).numFmt = '@';
     [13, 15, 16, 17, 18].forEach((c) => {
@@ -1105,6 +1117,7 @@ async function generateTemplate() {
   mSheet.getRow(2).height = 24;
   mSheet.getCell('A2').value = '設定';
   mSheet.getCell('B2').value = '既定開催日';
+  mSheet.getCell('C2').numFmt = '@';
   mSheet.getCell('C2').value = '2026-12-18';
   mSheet.getCell('D2').value = '（B列が空欄の行はこの日付として集計されます）';
   mSheet.mergeCells('D2:K2');
@@ -1209,6 +1222,7 @@ async function generateTemplate() {
     const row = mSheet.getRow(r);
     row.height = 22;
     row.getCell(1).value = r - 5;
+    row.getCell(2).numFmt = '@';
 
     const vlookupCode = (colLetter) =>
       `IF(${colLetter}${r}="",0,IFERROR(VLOOKUP(${colLetter}${r}&"",'商品マスタ・在庫'!$E$2:$G$500,3,FALSE),VLOOKUP(VALUE(${colLetter}${r}),'商品マスタ・在庫'!$E$2:$G$500,3,FALSE)))`;

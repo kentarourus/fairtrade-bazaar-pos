@@ -2030,6 +2030,10 @@ export function usePosStore(): PosStore {
       const existingSettings = await dbGetSettings(targetWsId);
       const nextSettings: BazaarSettings = {
         ...existingSettings,
+        operators: Array.from(new Set([
+          ...existingSettings.operators,
+          ...(synced?.operators ?? []),
+        ].map((name) => name.trim()).filter(Boolean))),
         bazaarName: synced?.bazaarName || existingSettings.bazaarName,
         subtitle: synced?.subtitle || existingSettings.subtitle,
         welcomeMessage: synced?.welcomeMessage || existingSettings.welcomeMessage,
@@ -2229,6 +2233,7 @@ export function usePosStore(): PosStore {
       const allowWriteKey = role === 'register' && requestWriteAccess;
 
       const payload: SessionSyncPayload = {
+        operators: role === 'register' ? s.operators : undefined,
         workspaceId: curSession.workspaceId,
         mode: curSession.mode,
         channelId: curSession.channelId,

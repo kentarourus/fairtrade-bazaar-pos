@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { parseProductsCsvWithReport, validateProductInput } from '../src/utils/csv';
 import ExcelJS from 'exceljs';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSessionPassHash, encryptSessionPayload } from '../src/utils/sessionCrypto';
@@ -19,6 +20,7 @@ function createGasTestHarness() {
     constructor(name: string) {
       this.name = name;
     }
+    getParent(): unknown { return ss; }
     getName() {
       return this.name;
     }
@@ -51,8 +53,18 @@ function createGasTestHarness() {
           );
           return rangeApi;
         },
+        getSheet: () => this,
+        getRow: () => r,
+        getLastRow: () => r + h - 1,
+        getColumn: () => c,
+        getNumRows: () => h,
+        getNumColumns: () => w,
+        setFormulaR1C1(formula: string) {
+          return rangeApi.setValue(formula);
+        },
         getFormula() {
-          return '';
+          const value = rows[r - 1]?.[c - 1];
+          return typeof value === 'string' && value.startsWith('=') ? value : '';
         },
         getValue() {
           return rangeApi.getValues()[0][0];
@@ -123,7 +135,7 @@ function createGasTestHarness() {
   const get = (parameter: Record<string, unknown>) =>
     (cx.doGet as (e: unknown) => Record<string, unknown>)({ parameter });
 
-  return { post, get, props, sheets, ss };
+  return { post, get, props, sheets, ss, onEdit: cx.onEdit as (e: unknown) => void };
 }
 
 describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Template', () => {
@@ -504,10 +516,17 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
       [1, '', '佐藤 太郎', 2, '', '', '', '', '8303', '', '', '', 2368, 3000, 632, 'ジュートバッグ（ねこ）', ''],
     ]);
 
+    manualSheet.getRange(7, 4).setValue(1);
+    manualSheet.getRange(7, 9).setValue('99999');
     // Import manual register sales via GAS action
     const imp1 = post({ action: 'importManualRegister', writeKey: 'secret-write-key' });
     expect(imp1.ok).toBe(true);
     expect(imp1.importedCount).toBe(1);
+    expect(imp1.skippedCount).toBe(1);
+    expect(manualSheet.getRange(7, 17).getValue()).toContain('未登録');
+    const groups = ss.getSheetByName('グループ別集計')!;
+    expect(groups.rows.at(-1)?.[6]).toBe(2368);
+    expect(groups.rows.find((row) => row[0] === 'People Tree')?.[4]).toBe(2);
     const updatedProducts = imp1.products as Array<{ productCode?: string; stock: number }>;
     const bag = updatedProducts.find((p) => p.productCode === '8303')!;
     expect(bag.stock).toBe(1);
@@ -523,5 +542,62 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(dashRes.ok).toBe(true);
     const sales = dashRes.sales as Array<{ receiptNo: string; totalAmount: number; operatorName: string }>;
     expect(sales.some((s) => s.receiptNo === 'M-0001' && s.totalAmount === 2368 && s.operatorName === '佐藤 太郎')).toBe(true);
+  });
+
+  it('保留した会計を修正後に一度だけ取り込み、同名の種類別に在庫を更新する', () => {
+    const { post, ss, onEdit } = createGasTestHarness();
+    const writeKey = 'secret-write-key';
+    const products = ['ビター', 'ホワイト'].map((variant, i) => ({
+      id: `bar-${i}`, name: '板チョコ', variant, stock: 5, initialStock: 5, price: 534,
+    }));
+    expect(post({ action: 'syncAll', writeKey, products, sales: [] }).ok).toBe(true);
+    const master = ss.getSheetByName('商品マスタ・在庫')!;
+    expect(master.getLastRow()).toBe(3);
+    expect(master.getRange(3, 10).getFormula()).toBe('=RC7*RC9');
+    expect(master.getRange(3, 11).getFormula()).toContain('RC4');
+    const sale = { id: 'sale-x', status: 'completed', totalAmount: 534,
+      items: [{ name: '板チョコ', variant: 'ホワイト', quantity: 1, subtotal: 534, price: 534 }] };
+    expect(post({ action: 'recordSale', writeKey, sale }).ok).toBe(true);
+    expect(master.getRange(2, 12, 2).getValues()).toEqual([[5], [4]]);
+    const range = master.getRange(4, 3, 2, 7);
+    range.setValues([['バッグ', '', '123', '', 500, 200, 3], ['紅茶', '', '456', '', 600, 300, 2]]);
+    onEdit({ range });
+    expect(master.getRange(5, 10).getFormula()).toBe('=RC7*RC9');
+    expect(master.getRange(4, 13).getFormula()).toContain('SUMIFS');
+    const manual = ss.insertSheet('手入力レジ（予備・PC用）');
+    manual.getRange(6, 2).setValue('2026/12/8');
+    manual.getRange(6, 9).setValue('999');
+    const request = { action: 'importManualRegister', writeKey };
+    expect(post(request).skippedCount).toBe(1);
+    manual.getRange(6, 9).setValue('123');
+    expect(post(request).importedCount).toBe(1);
+    expect(post(request).importedCount).toBe(0);
+    expect(master.getRange(4, 12).getValue()).toBe(2);
+    expect(ss.getSheetByName('売上履歴')!.getRange(3, 4).getValue()).toBe('2026-12-08');
+    expect(ss.getSheetByName('日別売上サマリー')!.rows.some(row => row[0] === '2026-12-08' && row[3] === 500)).toBe(true);
+    const dates = ss.insertSheet('全体収支・精算まとめ').getRange(15, 1, 3);
+    dates.setValues([['2026/12/8'], ['2026-1-2'], ['=TODAY()']]);
+    onEdit({ range: dates });
+    expect(dates.getValues()).toEqual([['2026-12-08'], ['2026-01-02'], ['=TODAY()']]);
+  });
+
+  it('配布用19列マスタを列の並べ替え後も原価と初期・残り在庫を分けて読み込む', async () => {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile('public/templates/fairtrade-bazaar-pos-template.xlsx');
+    const master = wb.getWorksheet('商品マスタ・在庫')!;
+    const rows = master.getSheetValues().slice(1, 24) as unknown[][];
+    rows[1][12] = 3;
+    const csv = rows.map((row) => row.slice(1).reverse().map((value) =>
+      typeof value === 'object' ? '' : `"${value ?? ''}"`).join(',')).join('\n');
+    const report = parseProductsCsvWithReport(csv);
+    expect(report.products).toHaveLength(22);
+    expect(report.products[0]).toMatchObject({ stock: 3, initialStock: rows[1][9], costPrice: rows[1][8], countryName: rows[1][14] });
+    for (const product of report.products) expect(validateProductInput(product).ok).toBe(true);
+    expect(master.getCell('K2').formula).toContain('$J$2:$J$5000,D2');
+    const summary = wb.getWorksheet('全体収支・精算まとめ')!;
+    expect(summary.getCell('H27').formula).toContain("'売上履歴'!$G");
+    expect(summary.getCell('A15').numFmt).toBe('@');
+    expect(wb.getWorksheet('売上履歴')!.getCell('D2').numFmt).toBe('@');
+    expect(wb.getWorksheet('手入力レジ（予備・PC用）')!.getCell('B105').numFmt).toBe('@');
   });
 });
