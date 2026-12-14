@@ -70,34 +70,48 @@ SN_RECIPES = {
     "08316": {"pdf": "2025winter", "pno": 5, "mode": "xref", "idx": 15},
     "08303": {"pdf": "2025winter", "pno": 5, "mode": "xref", "idx": 2},
     "08369": {"pdf": "2025winter", "pno": 5, "mode": "xref", "idx": 0},
-    "39127": {"pdf": "2024summer", "pno": 2, "mode": "xref", "idx": 3, "crop_frac": (0.49, 0.02, 0.99, 0.98)},
-    "39129": {"pdf": "2024summer", "pno": 2, "mode": "xref", "idx": 17, "crop_frac": (0.01, 0.02, 0.50, 0.98)},
+    "39127": {
+        "pdf": "2025summer",
+        "pno": 3,
+        "mode": "xref",
+        "idx": 6,
+        "erase_polys": [[(0.0, 0.0), (0.51, 0.0), (0.51, 0.39), (0.50, 0.56), (0.46, 0.86), (0.45, 1.0), (0.0, 1.0)]],
+        "auto_trim_pad": 0.08,
+    },
+    "39129": {
+        "pdf": "2025summer",
+        "pno": 3,
+        "mode": "xref",
+        "idx": 7,
+        "erase_polys": [[(0.52, 0.0), (1.0, 0.0), (1.0, 1.0), (0.465, 1.0), (0.470, 0.85), (0.485, 0.40), (0.52, 0.36)]],
+        "auto_trim_pad": 0.08,
+    },
     "39037": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 27},
     "39038": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 26},
-    "39091": {"pdf": "2024winter", "pno": 4, "mode": "xref", "idx": 151, "crop_frac": (0.26, 0.34, 0.60, 0.92)},
-    "06487": {"pdf": "2024winter", "pno": 4, "mode": "xref", "idx": 151, "crop_frac": (0.58, 0.10, 0.96, 0.72)},
+    "39091": {"pdf": "2024winter", "pno": 4, "mode": "xref", "idx": 151, "crop_frac": (0.08, 0.25, 0.54, 0.84)},
+    "06487": {"pdf": "2024winter", "pno": 4, "mode": "xref", "idx": 151, "crop_frac": (0.43, 0.26, 0.90, 0.80)},
     "06498": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 18},
     "36100": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 7},
     "39147": {"pdf": "2025winter", "pno": 2, "mode": "xref", "idx": 14},
     "09320": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 33},
     "09322": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 32},
     "09323": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 30},
-    "39112": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "crop_frac": (0.20, 0.25, 1.0, 1.0)},
-    "39113": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "crop_frac": (0.0, 0.0, 0.85, 0.56)},
+    "39112": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "smask_component": (0.60, 0.55), "auto_trim_pad": 0.08},
+    "39113": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "smask_component": (0.45, 0.35), "auto_trim_pad": 0.08},
     "14089": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 43, "crop_frac": (0.64, 0.40, 0.96, 0.94)},
     "14090": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 43, "crop_frac": (0.31, 0.42, 0.68, 0.90)},
-    "15123": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.29, 0.02, 0.66, 0.98)},
-    "39140": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.01, 0.10, 0.31, 0.98)},
-    "39149": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.66, 0.08, 0.99, 0.98)},
+    "15123": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.33, 0.18, 0.65, 0.90)},
+    "39140": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.03, 0.20, 0.36, 0.92)},
+    "39149": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.62, 0.18, 0.95, 0.90)},
     "39100": {"pdf": "2025summer", "pno": 4, "mode": "xref", "idx": 7},
-    "30120": {"pdf": "2025winter", "pno": 2, "mode": "xref", "idx": 1, "crop_frac": (0.01, 0.04, 0.33, 0.95)},
-    "39118": {"pdf": "2025winter", "pno": 2, "mode": "xref", "idx": 1, "crop_frac": (0.38, 0.04, 0.67, 0.95)},
-    "39708": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 42, "crop_frac": (0.0, 0.16, 0.42, 0.98)},
-    "39707": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 42, "crop_frac": (0.55, 0.14, 1.0, 0.98)},
+    "30120": {"pdf": "2025winter", "pno": 2, "mode": "xref", "idx": 1, "crop_frac": (0.01, 0.20, 0.49, 0.88)},
+    "39118": {"pdf": "2025winter", "pno": 2, "mode": "xref", "idx": 1, "crop_frac": (0.40, 0.20, 0.69, 0.90)},
+    "39708": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 42, "crop_frac": (0.02, 0.22, 0.36, 0.92)},
+    "39707": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 42, "crop_frac": (0.60, 0.24, 0.98, 0.94)},
     "17114": {"pdf": "2025summer", "pno": 4, "mode": "xref", "idx": 16},
     "17115": {"pdf": "2025summer", "pno": 4, "mode": "xref", "idx": 15},
-    "17158": {"pdf": "2022winter", "pno": 2, "mode": "xref", "idx": 23, "crop_frac": (0.15, 0.16, 0.56, 0.62)},
-    "17159": {"pdf": "2022winter", "pno": 2, "mode": "xref", "idx": 23, "crop_frac": (0.50, 0.12, 0.90, 0.56)},
+    "17158": {"pdf": "2022winter", "pno": 2, "mode": "xref", "idx": 23, "crop_frac": (0.26, 0.20, 0.58, 0.62)},
+    "17159": {"pdf": "2022winter", "pno": 2, "mode": "xref", "idx": 23, "crop_frac": (0.45, 0.16, 0.77, 0.54)},
 }
 
 
@@ -150,6 +164,69 @@ def extract_pdf_image(doc: pymupdf.Document, pno: int, recipe: dict) -> Image.Im
             m_img = m_img.resize(pil_img.size, Image.Resampling.BILINEAR)
         pil_img = pil_img.convert("RGBA")
         pil_img.putalpha(m_img)
+
+    if "erase_polys" in recipe:
+        pil_img = pil_img.convert("RGBA")
+        w, h = pil_img.size
+        alpha = pil_img.split()[3]
+        draw = ImageDraw.Draw(alpha)
+        for poly in recipe["erase_polys"]:
+            pts = [(round(px * w), round(py * h)) for px, py in poly]
+            draw.polygon(pts, fill=0)
+        pil_img.putalpha(alpha)
+
+    if "smask_component" in recipe:
+        pil_img = pil_img.convert("RGBA")
+        w, h = pil_img.size
+        alpha = pil_img.split()[3]
+        apix = alpha.load()
+        tx, ty = round(recipe["smask_component"][0] * w), round(recipe["smask_component"][1] * h)
+        # Find nearest opaque pixel to seed BFS
+        seed = None
+        best_d2 = 10**12
+        for y in range(h):
+            for x in range(w):
+                if apix[x, y] > 15:
+                    d2 = (x - tx) ** 2 + (y - ty) ** 2
+                    if d2 < best_d2:
+                        best_d2 = d2
+                        seed = (x, y)
+        if seed is not None:
+            visited = bytearray(w * h)
+            stack = [seed]
+            visited[seed[1] * w + seed[0]] = 1
+            while stack:
+                cx, cy = stack.pop()
+                for ny in (cy - 1, cy, cy + 1):
+                    if ny < 0 or ny >= h:
+                        continue
+                    row_off = ny * w
+                    for nx in (cx - 1, cx, cx + 1):
+                        if nx < 0 or nx >= w:
+                            continue
+                        idx_px = row_off + nx
+                        if not visited[idx_px] and apix[nx, ny] > 15:
+                            visited[idx_px] = 1
+                            stack.append((nx, ny))
+            new_alpha = Image.new("L", (w, h), 0)
+            napix = new_alpha.load()
+            for y in range(h):
+                row_off = y * w
+                for x in range(w):
+                    if visited[row_off + x]:
+                        napix[x, y] = apix[x, y]
+            pil_img.putalpha(new_alpha)
+
+    if "auto_trim_pad" in recipe:
+        pil_img = pil_img.convert("RGBA")
+        bbox = pil_img.split()[3].getbbox()
+        if bbox:
+            cropped = pil_img.crop(bbox)
+            cw, ch = cropped.size
+            pad = max(6, round(max(cw, ch) * float(recipe["auto_trim_pad"])))
+            canvas = Image.new("RGBA", (cw + pad * 2, ch + pad * 2), (255, 255, 255, 0))
+            canvas.paste(cropped, (pad, pad))
+            pil_img = canvas
 
     if "crop_frac" in recipe:
         lx, ty, rx, by = recipe["crop_frac"]
