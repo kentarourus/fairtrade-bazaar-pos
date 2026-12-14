@@ -394,7 +394,7 @@ export function usePosStore(): PosStore {
         dbGetMeta<string>('r8CatalogVersion', targetWsId),
       ]);
 
-      const R8_CATALOG_VERSION = 'r8-2026-v1';
+      const R8_CATALOG_VERSION = 'r8-2026-v2';
       let storedProducts = storedProductsRaw;
       const shouldSeedCatalog =
         (storedProducts.length === 0 &&
@@ -410,6 +410,22 @@ export function usePosStore(): PosStore {
         ]);
         storedProducts = seeded;
       } else if (r8CatalogVersion !== R8_CATALOG_VERSION) {
+        if (r8CatalogVersion === 'r8-2026-v1') {
+          let clearedAutoJan = false;
+          storedProducts = storedProducts.map((p) => {
+            if (
+              (p.id === 'pt-078755' && p.jan === '4524295002205') ||
+              (p.id === 'pt-078760' && p.jan === '4524295004032')
+            ) {
+              clearedAutoJan = true;
+              return { ...p, jan: '' };
+            }
+            return p;
+          });
+          if (clearedAutoJan) {
+            await dbPutProducts(storedProducts, false, targetWsId);
+          }
+        }
         await dbSetMeta('r8CatalogVersion', R8_CATALOG_VERSION, targetWsId);
       }
 

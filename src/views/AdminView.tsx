@@ -25,6 +25,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ScanBarcode,
   Settings,
   ShoppingCart,
   Trash2,
@@ -204,13 +205,22 @@ export function AdminView({
 }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>(prefillJan ? 'products' : initialTab);
   const [productGroupFilter, setProductGroupFilter] = useState<string>('すべて');
-  const [editingForm, setEditingForm] = useState<ProductFormState | null>(() =>
-    prefillJan ? emptyProductForm(prefillJan) : null
-  );
-  const [isNewProduct, setIsNewProduct] = useState<boolean>(Boolean(prefillJan));
+  const [editingForm, setEditingForm] = useState<ProductFormState | null>(null);
+  const [isNewProduct, setIsNewProduct] = useState<boolean>(false);
   const [janScannerOpen, setJanScannerOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Fast barcode registration / binding modal (supports continuous scan-and-bind & prefillJan from Register)
+  const [barcodeRegOpen, setBarcodeRegOpen] = useState<boolean>(Boolean(prefillJan));
+  const [barcodeRegJan, setBarcodeRegJan] = useState<string>(() => normalizeJan(prefillJan || ''));
+  const [barcodeRegTargetId, setBarcodeRegTargetId] = useState<string>('');
+  const [barcodeRegCameraOpen, setBarcodeRegCameraOpen] = useState<boolean>(false);
+  const [barcodeRegQuery, setBarcodeRegQuery] = useState<string>('');
+  const [barcodeRegCompany, setBarcodeRegCompany] = useState<string>('すべて');
+  const [barcodeRegOnlyUnregistered, setBarcodeRegOnlyUnregistered] = useState<boolean>(true);
+  const [barcodeRegError, setBarcodeRegError] = useState<string | null>(null);
+  const [barcodeRegSuccess, setBarcodeRegSuccess] = useState<string | null>(null);
 
   // Item 16: CSV Import Preview Modal state
   const [csvPreviewReport, setCsvPreviewReport] = useState<CsvImportReport | null>(null);
@@ -295,6 +305,77 @@ export function AdminView({
     setJanScannerOpen(false);
     setFormError(null);
     if (prefillJan) onClearPrefillJan();
+  };
+
+  const openBarcodeRegModal = (targetProductId?: string, initialJan = '') => {
+    const cleanInit = normalizeJan(initialJan);
+    const firstUnreg = store.products.find((p) => !p.jan);
+    setBarcodeRegError(null);
+    setBarcodeRegSuccess(null);
+    setBarcodeRegQuery('');
+    setBarcodeRegCompany('すべて');
+    setBarcodeRegOnlyUnregistered(!targetProductId);
+    setBarcodeRegJan(cleanInit);
+    setBarcodeRegTargetId(targetProductId || (cleanInit ? '' : firstUnreg?.id || ''));
+    setBarcodeRegCameraOpen(!cleanInit);
+    setBarcodeRegOpen(true);
+  };
+
+  const closeBarcodeRegModal = () => {
+    setBarcodeRegOpen(false);
+    setBarcodeRegCameraOpen(false);
+    setBarcodeRegError(null);
+    setBarcodeRegSuccess(null);
+    if (prefillJan) onClearPrefillJan();
+  };
+
+  const bindJanToProduct = async (product: Product, rawCode: string) => {
+    const cleanJan = normalizeJan(rawCode);
+    if (!cleanJan) {
+      setBarcodeRegError('登録するJANバーコードを入力またはスキャンしてください。');
+      return;
+    }
+    if (!isValidJan(cleanJan)) {
+      setBarcodeRegError(`JANコード「${cleanJan}」の桁数またはチェックデジットが不正です（8桁・12桁・13桁に対応）。`);
+      return;
+    }
+    const conflict = store.products.find(
+      (p) => p.id !== product.id && p.jan && normalizeJan(p.jan) === cleanJan
+    );
+    if (conflict) {
+      setBarcodeRegError(
+        `このJANコード（${formatJanDisplay(cleanJan)}）は既に「${conflict.name}」に登録されています。`
+      );
+      return;
+    }
+
+    const updated: Product = {
+      ...product,
+      jan: cleanJan,
+      updatedAt: Date.now(),
+    };
+    await store.saveProduct(updated);
+    setBarcodeRegError(null);
+    setBarcodeRegSuccess(`「${product.name}」に ${formatJanDisplay(cleanJan)} を登録しました`);
+    showToast(`バーコード登録：「${product.name}」→ ${formatJanDisplay(cleanJan)}`);
+    setBarcodeRegJan('');
+    if (prefillJan) onClearPrefillJan();
+
+    // Auto-advance to the next unregistered product for continuous scanning
+    const remainingUnreg = store.products.filter((p) => p.id !== product.id && !p.jan);
+    if (remainingUnreg.length > 0) {
+      const sameCo = remainingUnreg.find((p) => p.company === product.company);
+      setBarcodeRegTargetId((sameCo || remainingUnreg[0]).id);
+    } else {
+      setBarcodeRegTargetId('');
+    }
+  };
+
+  const clearProductJan = async (product: Product) => {
+    await store.saveProduct({ ...product, jan: '', updatedAt: Date.now() });
+    setBarcodeRegError(null);
+    setBarcodeRegSuccess(`「${product.name}」のJAN登録を解除しました`);
+    showToast(`「${product.name}」のJANを未登録に戻しました`);
   };
 
   const handlePhotoUpload = async (file: File | undefined) => {
@@ -434,16 +515,43 @@ export function AdminView({
     }
   };
 
+  const unregisteredJanCount = useMemo(
+    () => store.products.filter((p) => !p.jan).length,
+    [store.products]
+  );
+
   const productGroups = useMemo(() => {
-    const set = new Set<string>(['すべて']);
+    const set = new Set<string>(['すべて', 'JAN未登録のみ']);
     store.products.forEach((p) => set.add(p.group || 'その他'));
     return Array.from(set);
   }, [store.products]);
 
   const filteredProductList = useMemo(() => {
     if (productGroupFilter === 'すべて') return store.products;
+    if (productGroupFilter === 'JAN未登録のみ') return store.products.filter((p) => !p.jan);
     return store.products.filter((p) => (p.group || 'その他') === productGroupFilter);
   }, [store.products, productGroupFilter]);
+
+  const barcodeRegTargetProduct = useMemo(
+    () => store.products.find((p) => p.id === barcodeRegTargetId) ?? null,
+    [store.products, barcodeRegTargetId]
+  );
+
+  const barcodeRegCandidates = useMemo(() => {
+    const q = barcodeRegQuery.trim().toLowerCase();
+    return store.products.filter((p) => {
+      if (barcodeRegOnlyUnregistered && p.jan) return false;
+      if (barcodeRegCompany !== 'すべて' && p.company !== barcodeRegCompany) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.variant || '').toLowerCase().includes(q) ||
+        (p.productCode || '').toLowerCase().includes(q) ||
+        p.group.toLowerCase().includes(q) ||
+        p.company.toLowerCase().includes(q)
+      );
+    });
+  }, [store.products, barcodeRegOnlyUnregistered, barcodeRegCompany, barcodeRegQuery]);
 
   const salesStats = useMemo(() => {
     const completed = store.sales.filter((s) => s.status === 'completed');
@@ -816,11 +924,19 @@ export function AdminView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => openBarcodeRegModal()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-black text-white hover:bg-slate-800"
+                >
+                  <ScanBarcode className="h-4 w-4 text-emerald-400" />
+                  バーコード連続登録（未登録 {unregisteredJanCount}件）
+                </button>
+                <button
+                  type="button"
                   onClick={() => openNewForm()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                 >
                   <Plus className="h-4 w-4" />
-                  新規商品登録（JAN読取対応）
+                  新規商品登録
                 </button>
                 <button
                   type="button"
@@ -955,6 +1071,19 @@ export function AdminView({
                       </div>
 
                       <div className="mt-4 flex gap-1.5 border-t border-slate-100 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => openBarcodeRegModal(p.id)}
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-bold ${
+                            p.jan
+                              ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                              : 'border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                          }`}
+                          title="この商品にJANバーコードをスキャン登録"
+                        >
+                          <ScanBarcode className="h-3.5 w-3.5" />
+                          {p.jan ? 'JAN変更' : 'JAN登録'}
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditForm(p)}
@@ -2941,6 +3070,332 @@ export function AdminView({
                   検証済みデータを復元する
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= BARCODE CONTINUOUS REGISTRATION / LINKING MODAL ================= */}
+      {barcodeRegOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm">
+          <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl">
+            <div className="flex items-center justify-between gap-2 bg-slate-900 px-5 py-3.5 text-white">
+              <div className="flex items-center gap-2">
+                <ScanBarcode className="h-5 w-5 text-emerald-400" />
+                <div>
+                  <h2 className="text-sm font-black sm:text-base">
+                    バーコード連続登録（登録済みの商品へ紐付け）
+                  </h2>
+                  <p className="text-[11px] text-slate-300">
+                    JAN登録済 {store.products.length - unregisteredJanCount} / {store.products.length}件（未登録 {unregisteredJanCount}件）
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeBarcodeRegModal}
+                className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+                aria-label="閉じる"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+              {/* Step Banner: selected product OR scanned JAN waiting to be linked */}
+              <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold text-emerald-900">
+                      {barcodeRegTargetProduct
+                        ? '① 登録先の商品（選択中）'
+                        : '① 下の一覧からバーコードを紐付ける商品を選択してください'}
+                    </div>
+                    {barcodeRegTargetProduct ? (
+                      <div className="mt-1 flex items-center gap-2">
+                        {barcodeRegTargetProduct.imageDataUrl && (
+                          <img
+                            src={barcodeRegTargetProduct.imageDataUrl}
+                            alt={barcodeRegTargetProduct.name}
+                            className="h-10 w-10 rounded-lg border border-emerald-200 bg-white object-contain p-0.5"
+                          />
+                        )}
+                        <div>
+                          <div className="text-sm font-black text-slate-900">
+                            {barcodeRegTargetProduct.name}
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            {barcodeRegTargetProduct.company} / #{barcodeRegTargetProduct.productCode || '---'} / ¥{barcodeRegTargetProduct.price.toLocaleString()}
+                            {barcodeRegTargetProduct.jan
+                              ? ` / 現在JAN: ${formatJanDisplay(barcodeRegTargetProduct.jan)}`
+                              : ' / JAN未登録'}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-xs text-emerald-900">
+                        商品をタップすると、その商品にバーコードを登録できます（先にバーコードを読み取ってから商品を選んでもOKです）。
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setBarcodeRegCameraOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-black ${
+                      barcodeRegCameraOpen
+                        ? 'bg-red-600 text-white hover:bg-red-700'
+                        : 'bg-slate-900 text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    <Camera className="h-4 w-4" />
+                    {barcodeRegCameraOpen ? 'カメラ停止' : 'カメラで連続スキャン'}
+                  </button>
+                </div>
+
+                {barcodeRegCameraOpen && (
+                  <div className="mt-3">
+                    <BarcodeScanner
+                      mode="jan"
+                      active={barcodeRegCameraOpen}
+                      compact
+                      onDetected={(code) => {
+                        const clean = normalizeJan(code);
+                        if (barcodeRegTargetProduct) {
+                          void bindJanToProduct(barcodeRegTargetProduct, clean);
+                        } else {
+                          setBarcodeRegJan(clean);
+                          setBarcodeRegError(null);
+                          setBarcodeRegSuccess(
+                            `バーコード ${formatJanDisplay(clean)} を読み取りました。下の一覧から紐付ける商品をタップしてください。`
+                          );
+                        }
+                      }}
+                      overlayMessage={
+                        barcodeRegTargetProduct
+                          ? `「${barcodeRegTargetProduct.name}」のバーコードをかざしてください`
+                          : '商品のバーコードをかざしてください'
+                      }
+                    />
+                  </div>
+                )}
+
+                {/* Manual / USB-scanner input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (barcodeRegTargetProduct) {
+                      void bindJanToProduct(barcodeRegTargetProduct, barcodeRegJan);
+                    } else if (normalizeJan(barcodeRegJan)) {
+                      setBarcodeRegError('先に下の一覧から紐付ける商品を1つタップしてください。');
+                    }
+                  }}
+                  className="mt-3 flex flex-wrap gap-2"
+                >
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={barcodeRegJan}
+                    onChange={(e) => {
+                      setBarcodeRegJan(normalizeJan(e.target.value));
+                      setBarcodeRegError(null);
+                    }}
+                    placeholder="バーコードリーダーでスキャン または 数字を手入力（Enterで登録）"
+                    className="min-w-[220px] flex-1 rounded-lg border border-emerald-400 bg-white px-3 py-2 font-mono text-sm font-bold tracking-wider"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!barcodeRegTargetProduct || !barcodeRegJan.trim()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-black text-white hover:bg-emerald-800 disabled:opacity-40"
+                  >
+                    <Check className="h-4 w-4" />
+                    選択商品に登録
+                  </button>
+                  {barcodeRegJan.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const janToCreate = normalizeJan(barcodeRegJan);
+                        setBarcodeRegOpen(false);
+                        setBarcodeRegCameraOpen(false);
+                        openNewForm(janToCreate);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      新規商品として登録
+                    </button>
+                  )}
+                </form>
+              </div>
+
+              {barcodeRegError && (
+                <div className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-800">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{barcodeRegError}</span>
+                </div>
+              )}
+
+              {barcodeRegSuccess && (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-100 px-3.5 py-2.5 text-xs font-bold text-emerald-950">
+                  <Check className="h-4 w-4 shrink-0 text-emerald-700" />
+                  <span>{barcodeRegSuccess}</span>
+                </div>
+              )}
+
+              {/* Search & Filter controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={barcodeRegQuery}
+                  onChange={(e) => setBarcodeRegQuery(e.target.value)}
+                  placeholder="商品名・種類・品番で検索（例: オレンジ, 抹茶, 8316）"
+                  className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold"
+                />
+                <div className="flex gap-1">
+                  {(['すべて', 'People Tree', 'シャプラニール'] as const).map((co) => (
+                    <button
+                      key={co}
+                      type="button"
+                      onClick={() => setBarcodeRegCompany(co)}
+                      className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                        barcodeRegCompany === co
+                          ? 'bg-slate-900 text-white'
+                          : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {co}
+                    </button>
+                  ))}
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={barcodeRegOnlyUnregistered}
+                    onChange={(e) => setBarcodeRegOnlyUnregistered(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-emerald-700"
+                  />
+                  未登録のみ
+                </label>
+              </div>
+
+              {/* Product List for 1-tap selection / instant binding */}
+              <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                {barcodeRegCandidates.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs font-bold text-slate-500">
+                    {barcodeRegOnlyUnregistered && unregisteredJanCount === 0
+                      ? 'すべての商品にJANバーコードが登録されています！'
+                      : '条件に一致する商品がありません。'}
+                  </div>
+                ) : (
+                  barcodeRegCandidates.map((p) => {
+                    const isSelected = p.id === barcodeRegTargetId;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 transition ${
+                          isSelected
+                            ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-200'
+                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (barcodeRegJan.trim() && !isSelected) {
+                              void bindJanToProduct(p, barcodeRegJan);
+                            } else {
+                              setBarcodeRegTargetId(p.id);
+                              setBarcodeRegError(null);
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        >
+                          <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                            {p.imageDataUrl ? (
+                              <img
+                                src={p.imageDataUrl}
+                                alt={p.name}
+                                className="h-full w-full object-contain p-0.5"
+                              />
+                            ) : (
+                              <div className="flex h-full items-center justify-center text-[9px] font-bold text-slate-400">
+                                NO IMG
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-black text-slate-900">
+                              {p.name}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                              <span>{p.company}</span>
+                              {p.productCode && <span className="font-mono">#{p.productCode}</span>}
+                              <span className="font-bold text-slate-700">¥{p.price.toLocaleString()}</span>
+                              {p.jan ? (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono font-bold text-emerald-900">
+                                  {formatJanDisplay(p.jan)}
+                                </span>
+                              ) : (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-900">
+                                  未登録
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {barcodeRegJan.trim() ? (
+                            <button
+                              type="button"
+                              onClick={() => void bindJanToProduct(p, barcodeRegJan)}
+                              className="rounded-lg bg-emerald-700 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-emerald-800"
+                            >
+                              ここに登録
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setBarcodeRegTargetId(p.id)}
+                              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                                isSelected
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {isSelected ? '選択中' : '選択'}
+                            </button>
+                          )}
+                          {p.jan && (
+                            <button
+                              type="button"
+                              onClick={() => void clearProductJan(p)}
+                              className="rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100"
+                              title="JAN登録を解除"
+                            >
+                              解除
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <div className="text-[11px] text-slate-600">
+                登録したバーコードは自動的に保存され、スプレッドシート連携時はシートにも即時反映されます。
+              </div>
+              <button
+                type="button"
+                onClick={closeBarcodeRegModal}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                完了して閉じる
+              </button>
             </div>
           </div>
         </div>

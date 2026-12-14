@@ -433,17 +433,11 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(wb.getWorksheet('バーコード一覧')!.getImages()).toHaveLength(111); // 57 barcodes + 54 photos
     const inventory = pSheet.getRows(2, 57)!;
     expect(new Set(inventory.map(row => row.getCell(5).value)).size).toBe(57);
-    const janByCode = new Map(inventory.map(row => [String(row.getCell(5).value), String(row.getCell(6).value ?? '')]));
-    expect(janByCode.get('078755')).toBe('4524295002205');
-    expect(janByCode.get('078760')).toBe('4524295004032');
     for (const row of inventory) {
-      const code = String(row.getCell(5).value);
+      expect(row.getCell(6).value).toBe('');
       expect(String(row.getCell(4).value ?? '').trim().length).toBeGreaterThan(0);
       expect(String(row.getCell(14).value ?? '').trim().length).toBeGreaterThan(0);
       expect(String(row.getCell(16).value ?? '').trim().length).toBeGreaterThan(0);
-      if (code !== '078755' && code !== '078760') {
-        expect(row.getCell(6).value).toBe('');
-      }
     }
     const sum = (col: number) => inventory.reduce((total, row) =>
       total + Number(row.getCell(9).value) * Number(row.getCell(col).value), 0);

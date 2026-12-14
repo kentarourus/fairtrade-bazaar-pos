@@ -362,7 +362,7 @@ it('単一データ運用：初回起動で2026バザー57商品を読み込み�
   }
 });
 
-it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品（確認済JAN・産地・写真付）へ移行される', async () => {
+it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品（JAN未登録・産地・写真付）へ移行され、バーコード登録後にスキャンできる', async () => {
   const legacySamples = createSampleProducts();
   await dbPutProducts(legacySamples, true, 'default');
   await dbSetMeta('initialized', true, 'default');
@@ -378,14 +378,27 @@ it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品�
   try {
     await vi.waitFor(() => expect(store?.loaded).toBe(true));
     expect(store!.products).toHaveLength(57);
-    const orange = store!.products.find((p) => p.productCode === '078755');
-    const matcha = store!.products.find((p) => p.productCode === '078760');
-    expect(orange?.jan).toBe('4524295002205');
-    expect(matcha?.jan).toBe('4524295004032');
-    expect(orange?.countryName).toBe('スイス（加工）');
-    expect(orange?.variant).toBe('オレンジ');
+    // All 57 products start with unregistered (empty) JAN
+    expect(store!.products.every((p) => p.jan === '')).toBe(true);
+    const orange = store!.products.find((p) => p.productCode === '078755')!;
+    expect(orange.countryName).toBe('スイス（加工）');
+    expect(orange.variant).toBe('オレンジ');
     expect(store!.products.every((p) => p.variant.length > 0 && p.countryName !== '世界の生産地')).toBe(true);
     expect(store!.products.filter((p) => Boolean(p.imageDataUrl))).toHaveLength(54);
+
+    // Before registering JAN, scanning the barcode reports not_found
+    const beforeScan = store!.addProductByJan('4524295002205', { playSound: false });
+    expect(beforeScan.status).toBe('not_found');
+
+    // Register JAN onto the existing product, then scan succeeds
+    await store!.saveProduct({ ...orange, jan: '4524295002205', updatedAt: Date.now() });
+    await vi.waitFor(() =>
+      expect(store!.products.find((p) => p.id === orange.id)?.jan).toBe('4524295002205')
+    );
+    const afterScan = store!.addProductByJan('4524295002205', { playSound: false });
+    expect(afterScan.status).toBe('added');
+    expect(afterScan.productName).toBe(orange.name);
+    await vi.waitFor(() => expect(store!.cart[0]?.productId).toBe(orange.id));
   } finally {
     root.unmount();
   }
