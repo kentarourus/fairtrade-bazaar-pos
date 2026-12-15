@@ -36,6 +36,7 @@ PDF_SOURCES = {
     "2024winter": "https://shaplaneer.org/wp/wp-content/uploads/2024/11/craftlink_2024winter_catalogue.pdf",
     "2024summer": "https://shaplaneer.org/wp/wp-content/uploads/2024/05/craftlink_2024summer_catalogue.pdf",
     "2022winter": "https://shaplaneer.org/wp/wp-content/uploads/2022/11/craftlink_2022winter_catalogue.pdf",
+    "2021winter": "https://www.shaplaneer.org/wp/wp-content/uploads/2021/11/craftlink_2021win_cataglogue.pdf",
 }
 
 # Verified official People Tree Shopify CDN image URLs for all 23 items (0 requests to rate-limited products.json)
@@ -101,7 +102,7 @@ SN_RECIPES = {
     "39112": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "smask_component": (0.60, 0.55), "auto_trim_pad": 0.08},
     "39113": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "smask_component": (0.45, 0.35), "auto_trim_pad": 0.08},
     "14089": {"pdf": "2024winter", "pno": 4, "mode": "xref", "idx": 64, "crop_frac": (0.64, 0.55, 0.96, 0.96)},
-    "14090": {"pdf": "2022winter", "pno": 4, "mode": "xref", "idx": 12, "crop_frac": (0.495, 0.31, 0.675, 0.76)},
+    "14090": {"pdf": "2021winter", "pno": 4, "mode": "xref", "idx": 31, "crop_frac": (0.0, 0.44, 1.0, 1.0), "pad_white": 0.08},
     "15123": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.33, 0.18, 0.65, 0.90)},
     "39140": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.03, 0.20, 0.36, 0.92)},
     "39149": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.62, 0.18, 0.95, 0.90)},
@@ -237,6 +238,20 @@ def extract_pdf_image(doc: pymupdf.Document, pno: int, recipe: dict) -> Image.Im
         lx, ty, rx, by = recipe["crop_frac"]
         w, h = pil_img.size
         pil_img = pil_img.crop((round(lx * w), round(ty * h), round(rx * w), round(by * h)))
+
+    if "pad_white" in recipe:
+        if pil_img.mode in ("RGBA", "LA") or (pil_img.mode == "P" and "transparency" in pil_img.info):
+            bg = Image.new("RGB", pil_img.size, (255, 255, 255))
+            rgba = pil_img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[3])
+            rgb = bg
+        else:
+            rgb = pil_img.convert("RGB")
+        cw, ch = rgb.size
+        pad = max(6, round(max(cw, ch) * float(recipe["pad_white"])))
+        canvas = Image.new("RGB", (cw + pad * 2, ch + pad * 2), (255, 255, 255))
+        canvas.paste(rgb, (pad, pad))
+        pil_img = canvas
 
     return pil_img
 
