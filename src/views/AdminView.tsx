@@ -22,6 +22,7 @@ import {
   Package,
   Plus,
   Printer,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Save,
@@ -40,6 +41,7 @@ import type {
   CertificationBadgeId,
   ImpactTier,
   Product,
+  SaleRecord,
 } from '../types';
 import type { PosStore } from '../hooks/usePosStore';
 import type { HostSyncController } from '../hooks/useHostSync';
@@ -52,6 +54,7 @@ import {
 } from '../data/presets';
 import { PROJECT_CONFIG } from '../data/projectConfig';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { CloudReceiptQr } from '../components/CloudReceiptQr';
 import { PhotoCaptureCamera } from '../components/PhotoCaptureCamera';
 import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
@@ -270,6 +273,7 @@ export function AdminView({
   const [cashSending, setCashSending] = useState(false);
 
   const [showBarcodeSheet, setShowBarcodeSheet] = useState(false);
+  const [receiptModalSale, setReceiptModalSale] = useState<SaleRecord | null>(null);
 
   const csvFileRef = useRef<HTMLInputElement | null>(null);
   const backupFileRef = useRef<HTMLInputElement | null>(null);
@@ -787,6 +791,7 @@ export function AdminView({
     await store.updateSettings({
       ...settingsDraft,
       impactMessageEnabled: settingsDraft.impactMessageEnabled !== false,
+      cloudReceiptEnabled: settingsDraft.cloudReceiptEnabled !== false,
       impactTiers: cleanedTiers,
     });
     showToast('バザー設定を保存しました');
@@ -1686,23 +1691,34 @@ export function AdminView({
                         </div>
 
                         {sale.status === 'completed' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (
-                                window.confirm(
-                                  `取引 ${sale.receiptNo}（¥${sale.totalAmount.toLocaleString()}）を取り消して在庫を元に戻しますか？`
-                                )
-                              ) {
-                                await store.cancelSale(sale.id);
-                                showToast(`${sale.receiptNo} を取り消し、在庫を復元しました`);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            取消
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setReceiptModalSale(sale)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                              title="クラウドレシートQRを再表示"
+                            >
+                              <Receipt className="h-3.5 w-3.5" />
+                              レシートQR
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (
+                                  window.confirm(
+                                    `取引 ${sale.receiptNo}（¥${sale.totalAmount.toLocaleString()}）を取り消して在庫を元に戻しますか？`
+                                  )
+                                ) {
+                                  await store.cancelSale(sale.id);
+                                  showToast(`${sale.receiptNo} を取り消し、在庫を復元しました`);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              取消
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -2296,6 +2312,43 @@ export function AdminView({
                     }
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
+                </div>
+              </div>
+
+              {/* Cloud Receipt ON/OFF Toggle */}
+              <div className="border-t border-slate-200 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-black text-slate-800">
+                      クラウドレシート機能（会計完了時にQRコードを発行）
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      お客さんがスマホのカメラでQRを読み取ると、ログイン不要でお買い上げ明細を表示・画像保存できます。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settingsDraft.cloudReceiptEnabled !== false}
+                    onClick={() =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        cloudReceiptEnabled: settingsDraft.cloudReceiptEnabled === false,
+                      })
+                    }
+                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-black transition ${
+                      settingsDraft.cloudReceiptEnabled !== false
+                        ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                        : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-2.5 w-2.5 rounded-full ${
+                        settingsDraft.cloudReceiptEnabled !== false ? 'bg-emerald-300' : 'bg-slate-400'
+                      }`}
+                    />
+                    {settingsDraft.cloudReceiptEnabled !== false ? 'ON（発行する）' : 'OFF（非表示）'}
+                  </button>
                 </div>
               </div>
 
@@ -3489,6 +3542,38 @@ export function AdminView({
               >
                 完了して閉じる
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= CLOUD RECEIPT RE-ISSUE MODAL ================= */}
+      {receiptModalSale && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl">
+            <div className="flex items-center justify-between bg-slate-900 px-5 py-3.5 text-white">
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-emerald-400" />
+                <span className="text-sm font-black">
+                  クラウドレシート（{receiptModalSale.receiptNo}）
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptModalSale(null)}
+                className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                aria-label="閉じる"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4">
+              <CloudReceiptQr
+                sale={receiptModalSale}
+                bazaarName={store.settings.bazaarName}
+                subtitle={store.settings.subtitle}
+                size={156}
+              />
             </div>
           </div>
         </div>

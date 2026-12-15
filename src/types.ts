@@ -260,6 +260,7 @@ export interface BazaarSettings {
   operators: string[]; // 担当者リスト
   dailyFloats: Record<string, number>; // businessDate -> 釣銭準備金
   impactMessageEnabled?: boolean; // 応援メッセージ表示ON/OFF（既定true）
+  cloudReceiptEnabled?: boolean; // クラウドレシートQR発行ON/OFF（既定true）
   impactTiers: ImpactTier[];
   spreadsheet: SpreadsheetConfig;
 }
@@ -276,6 +277,7 @@ export interface CustomerDisplayState {
   lastCompletedSale: SaleRecord | null;
   showcaseProducts: Product[];
   impactMessageEnabled?: boolean;
+  cloudReceiptEnabled?: boolean;
   impactMessage: string;
   impactTitle: string;
   countriesInCart: { code: string; name: string }[];

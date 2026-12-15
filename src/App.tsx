@@ -11,6 +11,8 @@ import { CustomerView } from './views/CustomerView';
 import { DashboardView } from './views/DashboardView';
 import { AdminView, type AdminTab } from './views/AdminView';
 import { PreOpenCheckView } from './views/PreOpenCheckView';
+import { CloudReceiptView } from './views/CloudReceiptView';
+import { readCloudReceiptFromLocation } from './utils/cloudReceipt';
 import { normalizeRoomCode } from './utils/sync';
 import { getActiveSessionPassword } from './utils/sessionCrypto';
 
@@ -35,6 +37,15 @@ function readInitialRoute(): { mode: AppMode; room: string; channelId?: string }
 }
 
 export function App() {
+  const sharedReceipt = readCloudReceiptFromLocation();
+  if (sharedReceipt) {
+    return <CloudReceiptView receipt={sharedReceipt} />;
+  }
+
+  return <PosApp />;
+}
+
+function PosApp() {
   const store = usePosStore();
   const hostSync = useHostSync(store);
   const initial = readInitialRoute();

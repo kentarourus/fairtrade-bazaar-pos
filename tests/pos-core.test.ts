@@ -26,6 +26,12 @@ import {
   encryptSessionPayload,
 } from '../src/utils/sessionCrypto';
 import { buildChangeBreakdown } from '../src/views/RegisterView';
+import {
+  buildCloudReceiptUrl,
+  decodeCloudReceipt,
+  encodeCloudReceipt,
+  saleToCloudReceipt,
+} from '../src/utils/cloudReceipt';
 
 function makeProduct(overrides: Partial<Product> = {}): Product {
   return {
@@ -415,4 +421,79 @@ it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品�
   } finally {
     root.unmount();
   }
+});
+
+it('11. クラウドレシートのURL生成・復号と不正トークン拒否が正常に動作する', () => {
+  const sampleSale: SaleRecord = {
+    id: 'sale-cr-1',
+    receiptNo: 'R1-0042',
+    registerId: 'R1',
+    operatorName: '担当A',
+    timestamp: 1765800000000,
+    businessDate: '2026-12-18',
+    items: [
+      {
+        productId: 'pt-078751',
+        jan: '',
+        productCode: '078751',
+        company: 'People Tree',
+        group: '板チョコ',
+        variant: 'ミルク',
+        name: '板チョコ ミルク',
+        price: 555,
+        quantity: 2,
+        subtotal: 1110,
+        countryName: 'スイス（加工）',
+        category: 'チョコレート',
+      },
+      {
+        productId: 'sn-08316',
+        jan: '',
+        productCode: '08316',
+        company: 'シャプラニール',
+        group: 'ジュートバッグ',
+        variant: 'ミニ・ねこ',
+        name: 'ジュートミニバッグ ねこ',
+        price: 980,
+        quantity: 1,
+        subtotal: 980,
+        countryName: 'バングラデシュ',
+        category: 'ジュートバッグ',
+      },
+    ],
+    totalAmount: 2090,
+    receivedAmount: 3000,
+    changeAmount: 910,
+    status: 'completed',
+    countries: ['スイス（加工）', 'バングラデシュ'],
+    impactMessage: '応援ありがとうございます！',
+  };
+
+  const url = buildCloudReceiptUrl(
+    sampleSale,
+    'R8 フェアトレードバザー',
+    '国際理解委員会',
+    'https://kentarourus.github.io/fairtrade-bazaar-pos/'
+  );
+  const parsedUrl = new URL(url);
+  const token = parsedUrl.searchParams.get('receipt');
+  expect(token).toBeTruthy();
+
+  const decoded = decodeCloudReceipt(token!);
+  expect(decoded).not.toBeNull();
+  expect(decoded!.bazaarName).toBe('R8 フェアトレードバザー');
+  expect(decoded!.receiptNo).toBe('R1-0042');
+  expect(decoded!.totalAmount).toBe(2090);
+  expect(decoded!.receivedAmount).toBe(3000);
+  expect(decoded!.changeAmount).toBe(910);
+  expect(decoded!.items).toHaveLength(2);
+  expect(decoded!.items[0]).toMatchObject({ name: '板チョコ ミルク', price: 555, quantity: 2, subtotal: 1110 });
+  expect(decoded!.countries).toEqual(['スイス（加工）', 'バングラデシュ']);
+  expect(decoded!.impactMessage).toBe('応援ありがとうございます！');
+
+  // Round-trip via encodeCloudReceipt directly & malformed input returns null
+  const direct = decodeCloudReceipt(encodeCloudReceipt(saleToCloudReceipt(sampleSale, 'R8 フェアトレードバザー')));
+  expect(direct?.receiptNo).toBe('R1-0042');
+  expect(decodeCloudReceipt('not-valid-base64!!!')).toBeNull();
+  expect(decodeCloudReceipt('')).toBeNull();
 });

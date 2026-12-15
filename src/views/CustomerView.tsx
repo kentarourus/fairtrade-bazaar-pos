@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { CustomerDisplayState } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { CloudReceiptQr } from '../components/CloudReceiptQr';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
 import { resolveCatalogProductImage } from '../utils/catalogImages';
 import {
@@ -838,6 +839,18 @@ export function CustomerView({
                     </p>
                   </div>
                 )}
+
+              {displayState.cloudReceiptEnabled !== false && (
+                <div className="mt-5">
+                  <CloudReceiptQr
+                    sale={displayState.lastCompletedSale}
+                    bazaarName={displayState.bazaarName}
+                    subtitle={displayState.subtitle}
+                    size={136}
+                    showActions={false}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </main>

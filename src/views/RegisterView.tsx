@@ -35,6 +35,7 @@ import type { PosStore } from '../hooks/usePosStore';
 import type { HostSyncController } from '../hooks/useHostSync';
 import type { AdminTab } from './AdminView';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { CloudReceiptQr } from '../components/CloudReceiptQr';
 import { PairingModal } from '../components/PairingModal';
 import { CountryTag } from '../components/ProductBadges';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
@@ -1334,6 +1335,18 @@ export function RegisterView({
                   </div>
                 ))}
               </div>
+
+              {store.settings.cloudReceiptEnabled !== false && (
+                <div className="mt-3">
+                  <CloudReceiptQr
+                    sale={store.lastCompletedSale}
+                    bazaarName={store.settings.bazaarName}
+                    subtitle={store.settings.subtitle}
+                    size={112}
+                    compact
+                  />
+                </div>
+              )}
 
               <p className="mt-2.5 text-center text-[11px] font-bold text-slate-500">
                 お釣り渡し間違い防止のため、下のボタンを押すまで次のバーコード読取を停止しています

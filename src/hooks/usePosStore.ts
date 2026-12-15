@@ -2451,6 +2451,7 @@ export function usePosStore(): PosStore {
       lastCompletedSale,
       showcaseProducts: products.slice(0, 12),
       impactMessageEnabled: impactEnabled,
+      cloudReceiptEnabled: settings.cloudReceiptEnabled !== false,
       impactTitle: impactEnabled ? impact.title : '',
       impactMessage: impactEnabled ? `${impact.countryLine} ${impact.message}` : '',
       countriesInCart,
