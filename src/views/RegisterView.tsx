@@ -153,6 +153,7 @@ export function RegisterView({
   const [registerStep, setRegisterStep] = useState<'items' | 'payment'>('items');
 
   const [manualInput, setManualInput] = useState('');
+  const [selectedCompany, setSelectedCompany] = useState<string>('すべて');
   const [selectedGroup, setSelectedGroup] = useState<string>('すべて');
   const [receivedInput, setReceivedInput] = useState<string>('');
   const [tenderLog, setTenderLog] = useState<TenderLogStep[]>([]);
@@ -246,16 +247,39 @@ export function RegisterView({
     return [...pinned, ...popular].slice(0, 4);
   }, [store.products, store.sales]);
 
+  const companies = useMemo(() => {
+    const counts = new Map<string, number>();
+    store.products.forEach((p) => {
+      const co = p.company || 'その他';
+      counts.set(co, (counts.get(co) ?? 0) + 1);
+    });
+    const ordered: string[] = [];
+    for (const preferred of ['シャプラニール', 'People Tree']) {
+      if (counts.has(preferred)) ordered.push(preferred);
+    }
+    for (const co of counts.keys()) {
+      if (!ordered.includes(co)) ordered.push(co);
+    }
+    return [
+      { name: 'すべて', count: store.products.length },
+      ...ordered.map((name) => ({ name, count: counts.get(name) ?? 0 })),
+    ];
+  }, [store.products]);
+
   const groups = useMemo(() => {
     const set = new Set<string>(['すべて']);
-    store.products.forEach((p) => set.add(p.group || 'その他'));
+    store.products.forEach((p) => {
+      if (selectedCompany !== 'すべて' && (p.company || 'その他') !== selectedCompany) return;
+      set.add(p.group || 'その他');
+    });
     return Array.from(set);
-  }, [store.products]);
+  }, [store.products, selectedCompany]);
 
   const filteredProducts = useMemo(() => {
     const q = manualInput.trim().toLowerCase();
     const qDigits = normalizeJan(manualInput);
     return store.products.filter((p) => {
+      if (selectedCompany !== 'すべて' && (p.company || 'その他') !== selectedCompany) return false;
       if (selectedGroup !== 'すべて' && (p.group || 'その他') !== selectedGroup) return false;
       if (!q) return true;
       return (
@@ -268,7 +292,7 @@ export function RegisterView({
           (p.jan.includes(qDigits) || (p.productCode ?? '').includes(qDigits)))
       );
     });
-  }, [store.products, selectedGroup, manualInput]);
+  }, [store.products, selectedCompany, selectedGroup, manualInput]);
 
   const cartQtyMap = useMemo(
     () => new Map(store.cart.map((c) => [c.productId, c.quantity])),
@@ -679,6 +703,38 @@ export function RegisterView({
               </div>
             </div>
           )}
+
+          {/* Company / Supplier Filter Tabs (シャプラニール / People Tree) */}
+          <div className="flex flex-wrap gap-1.5">
+            {companies.map((co) => (
+              <button
+                key={co.name}
+                type="button"
+                onClick={() => {
+                  setSelectedCompany(co.name);
+                  setSelectedGroup('すべて');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-black transition ${
+                  selectedCompany === co.name
+                    ? co.name === 'シャプラニール'
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'bg-slate-900 text-white shadow-xs'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span>{co.name}</span>
+                <span
+                  className={`tabular-nums rounded px-1.5 py-0.5 text-[10px] ${
+                    selectedCompany === co.name
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {co.count}
+                </span>
+              </button>
+            ))}
+          </div>
 
           {/* Product Group Tabs */}
           <div className="flex gap-1.5 overflow-x-auto border-b border-slate-300 pb-2">

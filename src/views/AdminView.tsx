@@ -208,6 +208,7 @@ export function AdminView({
   onGoPreOpen,
 }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>(prefillJan ? 'products' : initialTab);
+  const [productCompanyFilter, setProductCompanyFilter] = useState<string>('すべて');
   const [productGroupFilter, setProductGroupFilter] = useState<string>('すべて');
   const [editingForm, setEditingForm] = useState<ProductFormState | null>(null);
   const [isNewProduct, setIsNewProduct] = useState<boolean>(false);
@@ -530,17 +531,43 @@ export function AdminView({
     [store.products]
   );
 
-  const productGroups = useMemo(() => {
-    const set = new Set<string>(['すべて', 'JAN未登録のみ']);
-    store.products.forEach((p) => set.add(p.group || 'その他'));
-    return Array.from(set);
+  const productCompanies = useMemo(() => {
+    const counts = new Map<string, number>();
+    store.products.forEach((p) => {
+      const co = p.company || 'その他';
+      counts.set(co, (counts.get(co) ?? 0) + 1);
+    });
+    const ordered: string[] = [];
+    for (const preferred of ['シャプラニール', 'People Tree']) {
+      if (counts.has(preferred)) ordered.push(preferred);
+    }
+    for (const co of counts.keys()) {
+      if (!ordered.includes(co)) ordered.push(co);
+    }
+    return [
+      { name: 'すべて', count: store.products.length },
+      ...ordered.map((name) => ({ name, count: counts.get(name) ?? 0 })),
+    ];
   }, [store.products]);
 
+  const productGroups = useMemo(() => {
+    const set = new Set<string>(['すべて', 'JAN未登録のみ']);
+    store.products.forEach((p) => {
+      if (productCompanyFilter !== 'すべて' && (p.company || 'その他') !== productCompanyFilter) return;
+      set.add(p.group || 'その他');
+    });
+    return Array.from(set);
+  }, [store.products, productCompanyFilter]);
+
   const filteredProductList = useMemo(() => {
-    if (productGroupFilter === 'すべて') return store.products;
-    if (productGroupFilter === 'JAN未登録のみ') return store.products.filter((p) => !p.jan);
-    return store.products.filter((p) => (p.group || 'その他') === productGroupFilter);
-  }, [store.products, productGroupFilter]);
+    const byCompany =
+      productCompanyFilter === 'すべて'
+        ? store.products
+        : store.products.filter((p) => (p.company || 'その他') === productCompanyFilter);
+    if (productGroupFilter === 'すべて') return byCompany;
+    if (productGroupFilter === 'JAN未登録のみ') return byCompany.filter((p) => !p.jan);
+    return byCompany.filter((p) => (p.group || 'その他') === productGroupFilter);
+  }, [store.products, productCompanyFilter, productGroupFilter]);
 
   const barcodeRegTargetProduct = useMemo(
     () => store.products.find((p) => p.id === barcodeRegTargetId) ?? null,
@@ -986,6 +1013,38 @@ export function AdminView({
                 <Package className="h-3.5 w-3.5 text-emerald-700" />
                 2026バザー商品57件を再読込
               </button>
+            </div>
+
+            {/* Company Filter Strip (シャプラニール / People Tree) */}
+            <div className="flex flex-wrap gap-1.5">
+              {productCompanies.map((co) => (
+                <button
+                  key={co.name}
+                  type="button"
+                  onClick={() => {
+                    setProductCompanyFilter(co.name);
+                    setProductGroupFilter('すべて');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-black transition ${
+                    productCompanyFilter === co.name
+                      ? co.name === 'シャプラニール'
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-slate-900 text-white'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>{co.name}</span>
+                  <span
+                    className={`tabular-nums rounded px-1.5 py-0.5 text-[10px] ${
+                      productCompanyFilter === co.name
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {co.count}
+                  </span>
+                </button>
+              ))}
             </div>
 
             {/* Group Filter Strip */}
@@ -2749,6 +2808,22 @@ export function AdminView({
                     placeholder="例: People Tree / シャプラニール"
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
                   />
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {COMPANY_PRESETS.map((co) => (
+                      <button
+                        key={co}
+                        type="button"
+                        onClick={() => setEditingForm({ ...editingForm, company: co })}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition ${
+                          editingForm.company === co
+                            ? 'bg-emerald-700 text-white'
+                            : 'border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {co}
+                      </button>
+                    ))}
+                  </div>
                   <datalist id="company-presets">
                     {COMPANY_PRESETS.map((c) => (
                       <option key={c} value={c} />

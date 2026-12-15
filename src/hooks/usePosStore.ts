@@ -68,7 +68,6 @@ import { generateRoomCode, type ClientRole } from '../utils/sync';
 import {
   computeSessionPassHash,
   encryptSessionPayload,
-  generateChannelId,
   getActiveSessionPassword,
   getAdminElevatedFlag,
   isValidPin4,
@@ -429,13 +428,13 @@ export function usePosStore(): PosStore {
         await dbSetMeta('r8CatalogVersion', R8_CATALOG_VERSION, targetWsId);
       }
 
-      // Normalize legacy session objects into the single production dataset
+      // Normalize legacy session objects into the single production dataset with deterministic channelId
       const normalizedSession: BazaarSession | null = storedSession
         ? {
             ...storedSession,
             workspaceId: targetWsId,
             mode: 'production',
-            channelId: storedSession.channelId || storedSession.passHash.slice(0, 12),
+            channelId: storedSession.passHash.slice(0, 12),
             registerId: storedSession.registerId || storedSettings.registerId || 'R1',
             role: storedSession.role === 'host' ? 'admin' : storedSession.role,
           }
@@ -1947,7 +1946,7 @@ export function usePosStore(): PosStore {
         },
       };
 
-      const channelId = sessionRef.current?.channelId || generateChannelId();
+      const channelId = passHash.slice(0, 12);
       const nextSession: BazaarSession = {
         workspaceId: targetWsId,
         mode,

@@ -290,6 +290,7 @@ function PosApp() {
         authHash={activePassHash}
         relaySecret={activeRelaySecret}
         channelId={activeChannelId}
+        catalogProducts={store.products}
         soundEnabled={store.settings.soundEnabled}
         onToggleSound={() =>
           store.updateSettings({ soundEnabled: !store.settings.soundEnabled })

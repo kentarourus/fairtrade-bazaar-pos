@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Home,
+  Package,
   Plus,
   QrCode,
   RefreshCw,
@@ -16,8 +19,9 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import type { CustomerDisplayState, ScanFeedback } from '../types';
+import type { CustomerDisplayState, Product, ScanFeedback } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { createBazaarCatalogProducts } from '../utils/catalogImages';
 import {
   normalizeRoomCode,
   parsePairingInput,
@@ -43,6 +47,7 @@ interface ScannerViewProps {
   authHash?: string;
   relaySecret?: string;
   channelId?: string;
+  catalogProducts?: Product[];
   soundEnabled: boolean;
   onToggleSound: () => void;
   onGoHome: () => void;
@@ -65,6 +70,7 @@ export function ScannerView({
   authHash,
   relaySecret,
   channelId,
+  catalogProducts,
   soundEnabled,
   onToggleSound,
   onGoHome,
@@ -97,6 +103,37 @@ export function ScannerView({
   const [history, setHistory] = useState<ScanFeedback[]>([]);
   const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
   const [manualJan, setManualJan] = useState('');
+  const [shaplaPickerOpen, setShaplaPickerOpen] = useState(false);
+  const [shaplaGroup, setShaplaGroup] = useState<string>('すべて');
+  const [shaplaQuery, setShaplaQuery] = useState('');
+
+  const shaplaProducts = useMemo(() => {
+    const src =
+      catalogProducts && catalogProducts.length > 0
+        ? catalogProducts
+        : createBazaarCatalogProducts();
+    return src.filter((p) => p.company === 'シャプラニール');
+  }, [catalogProducts]);
+
+  const shaplaGroups = useMemo(() => {
+    const set = new Set<string>(['すべて']);
+    shaplaProducts.forEach((p) => set.add(p.group || 'その他'));
+    return Array.from(set);
+  }, [shaplaProducts]);
+
+  const filteredShaplaProducts = useMemo(() => {
+    const q = shaplaQuery.trim().toLowerCase();
+    return shaplaProducts.filter((p) => {
+      if (shaplaGroup !== 'すべて' && (p.group || 'その他') !== shaplaGroup) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.variant || '').toLowerCase().includes(q) ||
+        (p.productCode || '').toLowerCase().includes(q) ||
+        p.group.toLowerCase().includes(q)
+      );
+    });
+  }, [shaplaProducts, shaplaGroup, shaplaQuery]);
 
   const clientRef = useRef<PosSyncClient | null>(null);
   const soundRef = useRef(soundEnabled);
@@ -641,6 +678,99 @@ export function ScannerView({
                   {lastFeedback ? lastFeedback.message : 'スキャン待機中'}
                 </div>
               </div>
+            </div>
+
+            {/* Shapla Neer Direct Picker (for craft items without commercial barcodes) */}
+            <div className="overflow-hidden rounded-xl border border-emerald-700/60 bg-slate-900">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudio();
+                  setShaplaPickerOpen((v) => !v);
+                }}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-slate-800/80"
+              >
+                <div className="flex items-center gap-2">
+                  <Package className="h-4 w-4 text-emerald-400" />
+                  <span className="text-xs font-black text-emerald-200">
+                    シャプラニール商品から選んで送信（{shaplaProducts.length}種）
+                  </span>
+                </div>
+                {shaplaPickerOpen ? (
+                  <ChevronUp className="h-4 w-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-400" />
+                )}
+              </button>
+
+              {shaplaPickerOpen && (
+                <div className="space-y-2 border-t border-slate-800 p-3">
+                  <input
+                    type="text"
+                    value={shaplaQuery}
+                    onChange={(e) => setShaplaQuery(e.target.value)}
+                    placeholder="商品名・柄・商品番号で絞り込み（例: ねこ, 8316）"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-emerald-500"
+                  />
+                  <div className="flex gap-1 overflow-x-auto pb-1">
+                    {shaplaGroups.map((grp) => (
+                      <button
+                        key={grp}
+                        type="button"
+                        onClick={() => setShaplaGroup(grp)}
+                        className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-bold ${
+                          shaplaGroup === grp
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {grp}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid max-h-64 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+                    {filteredShaplaProducts.map((p) => {
+                      const codeToSend = p.productCode || p.jan;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={status !== 'connected' || !codeToSend}
+                          onClick={() => {
+                            if (codeToSend) handleJanDetected(codeToSend);
+                          }}
+                          className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 p-2 text-left transition hover:border-emerald-500 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-40"
+                        >
+                          <div className="h-10 w-10 shrink-0 overflow-hidden rounded bg-white">
+                            {p.imageDataUrl ? (
+                              <img
+                                src={p.imageDataUrl}
+                                alt={p.name}
+                                className="h-full w-full object-contain p-0.5"
+                              />
+                            ) : (
+                              <div className="flex h-full items-center justify-center text-[8px] font-bold text-slate-400">
+                                NO IMG
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[11px] font-bold text-white">
+                              {p.name}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                              <span className="font-mono">#{p.productCode}</span>
+                              <span className="tabular-nums font-bold text-emerald-300">
+                                ¥{p.price.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Fallback Manual JAN Send */}

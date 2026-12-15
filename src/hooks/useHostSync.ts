@@ -23,7 +23,8 @@ export interface HostSyncController {
  * Dashboard, or Home on the host device NEVER drops connected phones or Chromebook displays!
  */
 export function useHostSync(store: PosStore): HostSyncController {
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabledState] = useState(false);
+  const userStoppedRef = useRef(false);
   const [status, setStatus] = useState<HostStatus>('offline');
   const [error, setError] = useState<string | undefined>(undefined);
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
@@ -31,21 +32,39 @@ export function useHostSync(store: PosStore): HostSyncController {
   const [recentRemoteScan, setRecentRemoteScan] = useState<string | null>(null);
   const [lastRemoteFlash, setLastRemoteFlash] = useState<'idle' | 'ok' | 'error'>('idle');
 
+  const setEnabled = useCallback((next: boolean) => {
+    userStoppedRef.current = !next;
+    setEnabledState(next);
+  }, []);
+
   const hostRef = useRef<PosSyncHost | null>(null);
   const customerStateRef = useRef(store.customerDisplayState);
   customerStateRef.current = store.customerDisplayState;
+  const addProductByJanRef = useRef(store.addProductByJan);
+  addProductByJanRef.current = store.addProductByJan;
+  const undoScannedProductRef = useRef(store.undoScannedProduct);
+  undoScannedProductRef.current = store.undoScannedProduct;
+  const buildEncryptedSessionRef = useRef(store.buildEncryptedSessionForClient);
+  buildEncryptedSessionRef.current = store.buildEncryptedSessionForClient;
 
   const triggerRemoteFlash = useCallback((fbStatus: ScanFeedback['status']) => {
     setLastRemoteFlash(fbStatus === 'added' || fbStatus === 'undone' ? 'ok' : 'error');
     window.setTimeout(() => setLastRemoteFlash('idle'), 500);
   }, []);
 
-  // Automatically stop host when session locks
+  // Automatically start host when admin/host session unlocks (including after page reload),
+  // and stop host when session locks.
   useEffect(() => {
-    if (!store.sessionUnlocked && enabled) {
-      setEnabled(false);
+    if (!store.sessionUnlocked) {
+      userStoppedRef.current = false;
+      if (enabled) setEnabledState(false);
+      return;
     }
-  }, [store.sessionUnlocked, enabled]);
+    const role = store.session?.role;
+    if ((role === 'admin' || role === 'host') && !enabled && !userStoppedRef.current) {
+      setEnabledState(true);
+    }
+  }, [store.sessionUnlocked, store.session?.role, enabled]);
 
   useEffect(() => {
     if (!enabled || !store.sessionUnlocked) {
@@ -67,14 +86,14 @@ export function useHostSync(store: PosStore): HostSyncController {
       onDevicesChange: (list) => setDevices(list),
       onPendingApprovalsChange: (list) => setPendingApprovals(list),
       onRemoteScan: (jan, _reqId, deviceName, reply, quantity) => {
-        const fb = store.addProductByJan(jan, { playSound: true, quantity });
+        const fb = addProductByJanRef.current(jan, { playSound: true, quantity });
         triggerRemoteFlash(fb.status);
         setRecentRemoteScan(`${deviceName} から受信`);
         window.setTimeout(() => setRecentRemoteScan(null), 2200);
         reply(fb);
       },
       onRemoteUndo: (productId, jan, _reqId, deviceName, reply) => {
-        const fb = store.undoScannedProduct({ productId, jan });
+        const fb = undoScannedProductRef.current({ productId, jan });
         triggerRemoteFlash(fb.status);
         setRecentRemoteScan(`${deviceName} が直前スキャン取消`);
         window.setTimeout(() => setRecentRemoteScan(null), 2200);
@@ -85,7 +104,8 @@ export function useHostSync(store: PosStore): HostSyncController {
       relaySecret: activeSecret || undefined,
       channelId: store.session?.channelId,
       requireRegisterApproval: true,
-      getEncryptedSessionForClient: store.buildEncryptedSessionForClient,
+      getEncryptedSessionForClient: (role, reqWrite) =>
+        buildEncryptedSessionRef.current(role, reqWrite),
     });
 
     hostRef.current = host;
@@ -101,9 +121,6 @@ export function useHostSync(store: PosStore): HostSyncController {
     store.roomCode,
     store.session?.passHash,
     store.session?.channelId,
-    store.buildEncryptedSessionForClient,
-    store.addProductByJan,
-    store.undoScannedProduct,
     triggerRemoteFlash,
   ]);
 

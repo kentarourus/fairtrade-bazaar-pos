@@ -23,6 +23,7 @@ import {
 import {
   computeSessionPassHash,
   decryptSessionPayload,
+  deriveRelayTopicNamespace,
   encryptSessionPayload,
 } from '../src/utils/sessionCrypto';
 import { buildChangeBreakdown } from '../src/views/RegisterView';
@@ -337,6 +338,11 @@ it('単一データ運用：初回起動で2026バザー57商品を読み込み�
     await vi.waitFor(() => expect(store!.sessionUnlocked).toBe(true));
     expect(store!.workspaceId).toBe('default');
     expect(store!.session?.mode).toBe('production');
+    expect(store!.session?.channelId).toBe(store!.session?.passHash.slice(0, 12));
+    // Manual code+password join (without QR channelId) derives the exact same relay topic as Host
+    expect(
+      deriveRelayTopicNamespace('2026', store!.session!.passHash, store!.session!.channelId)
+    ).toBe(deriveRelayTopicNamespace('2026', store!.session!.passHash, undefined));
     expect(store!.isPracticeMode).toBe(false);
     expect(store!.products).toHaveLength(57);
     expect(store!.savedWorkspaces).toHaveLength(1);
