@@ -378,6 +378,9 @@ export type SyncMessage =
   | {
       type: 'PONG';
       ts: number;
+    }
+  | {
+      type: 'GOODBYE';
     };
 
 export interface ConnectedDevice {

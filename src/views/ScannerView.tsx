@@ -90,8 +90,10 @@ export function ScannerView({
   const clientRef = useRef<PosSyncClient | null>(null);
   const soundRef = useRef(soundEnabled);
   const scanQuantityRef = useRef(scanQuantity);
+  const onKickedRef = useRef(onKicked);
   soundRef.current = soundEnabled;
   scanQuantityRef.current = scanQuantity;
+  onKickedRef.current = onKicked;
 
   useEffect(() => {
     if (!activeRoom) {
@@ -133,7 +135,7 @@ export function ScannerView({
           setStatus('error');
           setStatusError(reason);
           vibrate([120, 60, 120]);
-          onKicked?.();
+          onKickedRef.current?.();
         },
         onScanDeliveryState: (count) => {
           setPendingAckCount(count);
@@ -189,7 +191,7 @@ export function ScannerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom, authHash, relaySecret, activeChannelId, reconnectNonce, onKicked]);
+  }, [activeRoom, authHash, relaySecret, activeChannelId, reconnectNonce]);
 
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -54,6 +54,7 @@ export function CustomerView({
   const [activeChannelId, setActiveChannelId] = useState<string | undefined>(channelId);
   const [previewMode, setPreviewMode] = useState(false);
   const [qrPairMode, setQrPairMode] = useState(false);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const [status, setStatus] = useState<ClientStatus>('disconnected');
   const [statusError, setStatusError] = useState<string | undefined>(undefined);
@@ -68,6 +69,8 @@ export function CustomerView({
 
   const clientRef = useRef<PosSyncClient | null>(null);
   const receiptScrollRef = useRef<HTMLDivElement | null>(null);
+  const onKickedRef = useRef(onKicked);
+  onKickedRef.current = onKicked;
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -102,7 +105,7 @@ export function CustomerView({
         onKicked: (reason) => {
           setStatus('error');
           setStatusError(reason);
-          onKicked?.();
+          onKickedRef.current?.();
         },
         onCustomerState: (st) => {
           setRemoteState(st);
@@ -118,7 +121,7 @@ export function CustomerView({
       client.disconnect();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [activeRoom, authHash, relaySecret, activeChannelId, previewMode, onKicked]);
+  }, [activeRoom, authHash, relaySecret, activeChannelId, previewMode, reconnectNonce]);
 
   const rawState = previewMode ? localPreviewState : remoteState;
 
@@ -462,8 +465,35 @@ export function CustomerView({
         </div>
       </header>
 
-      {/* Item 12: Prominent Reconnecting Overlay so stale totals are never shown as live */}
-      {isConnectionLost && (
+      {/* Item 12: Prominent Reconnecting Overlay during checkout/completed (never traps user; non-blocking banner on idle) */}
+      {isConnectionLost && displayState.phase === 'idle' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-5 py-2.5 text-xs font-bold text-amber-950">
+          <div className="flex items-center gap-2">
+            <RefreshCw className="h-4 w-4 animate-spin text-amber-700" />
+            <span>
+              レジと再接続しています...{statusError ? `（${statusError}）` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setReconnectNonce((n) => n + 1)}
+              className="rounded-md bg-slate-900 px-3 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+            >
+              今すぐ再接続
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewMode(true)}
+              className="rounded-md border border-amber-400 bg-white px-3 py-1 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+            >
+              プレビュー表示
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isConnectionLost && displayState.phase !== 'idle' && (
         <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-slate-950/80 p-6 text-center text-white backdrop-blur-sm">
           <RefreshCw className="h-12 w-12 animate-spin text-emerald-400" />
           <h2 className="mt-4 text-2xl font-black">レジと再接続しています...</h2>
@@ -475,6 +505,24 @@ export function CustomerView({
               {statusError}
             </p>
           )}
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setReconnectNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-black text-white hover:bg-emerald-500"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              今すぐ再接続
+            </button>
+            <button
+              type="button"
+              onClick={handleRequestHome}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-500 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+            >
+              <Home className="h-3.5 w-3.5" />
+              メニューへ戻る
+            </button>
+          </div>
         </div>
       )}
 

@@ -335,6 +335,7 @@ export class PosSyncHost {
   private processedScanAcks = new Map<string, ScanFeedback>(); // Idempotency cache for retried scans
   private channel: BroadcastChannel | null = null;
   private relayEventSource: EventSource | null = null;
+  private pruneTimer: number | null = null;
   private relayReady = false;
   private peerReady = false;
   private hostInstanceId = `host-${Math.random().toString(36).slice(2, 9)}`;
@@ -381,6 +382,23 @@ export class PosSyncHost {
 
     // 3. Secondary P2P Transport: PeerJS WebRTC
     this.startPeerHost();
+
+    // 4. Periodically prune disconnected/stale devices so ghost entries never accumulate
+    if (typeof window !== 'undefined' && this.pruneTimer === null) {
+      this.pruneTimer = window.setInterval(() => {
+        if (this.destroyed) return;
+        const cutoff = Date.now() - 75000;
+        let removed = false;
+        for (const [id, dev] of this.devices.entries()) {
+          if (dev.lastSeenAt < cutoff) {
+            this.devices.delete(id);
+            this.authenticatedClients.delete(id);
+            removed = true;
+          }
+        }
+        if (removed) this.emitDevices();
+      }, 30000);
+    }
   }
 
   private updateCombinedStatus(err?: string): void {
@@ -745,6 +763,14 @@ export class PosSyncHost {
         this.replyToClient(senderId, transport, { type: 'PONG', ts: msg.ts });
         break;
       }
+      case 'GOODBYE': {
+        if (this.devices.delete(senderId)) {
+          this.authenticatedClients.delete(senderId);
+          this.connections.delete(senderId);
+          this.emitDevices();
+        }
+        break;
+      }
     }
   }
 
@@ -832,6 +858,11 @@ export class PosSyncHost {
     this.destroyed = true;
     this.relayReady = false;
     this.peerReady = false;
+
+    if (this.pruneTimer !== null) {
+      clearInterval(this.pruneTimer);
+      this.pruneTimer = null;
+    }
 
     if (this.relayEventSource) {
       this.relayEventSource.close();
@@ -925,7 +956,10 @@ export class PosSyncClient {
   private helloRetryTimer: number | null = null;
   private pollFallbackTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private relayErrorTimer: number | null = null;
   private lastPongAt = 0;
+  private lastPingSentAt = 0;
+  private isReconnecting = false;
   private lastPolledId = '';
   private helloAttempts = 0;
   private pendingAcks = new Map<string, PendingAck>();
@@ -1007,18 +1041,27 @@ export class PosSyncClient {
   private startHeartbeat(): void {
     if (this.heartbeatTimer !== null || typeof window === 'undefined') return;
     this.lastPongAt = Date.now();
+    this.lastPingSentAt = Date.now();
     this.heartbeatTimer = window.setInterval(() => {
       if (this.destroyed || this.authRejected || !this.activeTransport) return;
       const now = Date.now();
-      // Send lightweight ping every 5s
-      this.dispatchToHost({
-        msgId: makeMsgId(),
-        senderId: this.clientId,
-        target: 'host',
-        payload: { type: 'PING', ts: now },
-      });
-      // If no PONG/message for 15s, report reconnecting & re-send HELLO
-      if (now - this.lastPongAt > 15000) {
+      const isRelay = this.activeTransport === 'relay';
+      // Avoid ntfy.sh public rate limits on HTTPS relay (ping every 20s, timeout 55s); keep 5s/15s for local/P2P
+      const pingIntervalMs = isRelay ? 20000 : 5000;
+      const staleTimeoutMs = isRelay ? 55000 : 15000;
+
+      if (now - this.lastPingSentAt >= pingIntervalMs) {
+        this.lastPingSentAt = now;
+        this.dispatchToHost({
+          msgId: makeMsgId(),
+          senderId: this.clientId,
+          target: 'host',
+          payload: { type: 'PING', ts: now },
+        });
+      }
+
+      if (now - this.lastPongAt > staleTimeoutMs) {
+        this.isReconnecting = true;
         this.callbacks.onStatusChange(
           'reconnecting',
           this.activeTransport,
@@ -1034,9 +1077,18 @@ export class PosSyncClient {
     }, 5000);
   }
 
+  private clearRelayErrorTimer(): void {
+    if (this.relayErrorTimer !== null) {
+      clearTimeout(this.relayErrorTimer);
+      this.relayErrorTimer = null;
+    }
+  }
+
   private markConnected(transport: TransportKind): void {
     if (this.destroyed || this.authRejected) return;
     this.lastPongAt = Date.now();
+    this.isReconnecting = false;
+    this.clearRelayErrorTimer();
     this.stopHandshakeTimers();
     if (
       !this.activeTransport ||
@@ -1082,7 +1134,10 @@ export class PosSyncClient {
 
         es.addEventListener('open', () => {
           if (this.destroyed || this.authRejected) return;
-          sendHelloViaRelay();
+          this.clearRelayErrorTimer();
+          if (!this.activeTransport || this.isReconnecting) {
+            sendHelloViaRelay();
+          }
         });
 
         es.onmessage = async (ev) => {
@@ -1091,7 +1146,10 @@ export class PosSyncClient {
             const outer = JSON.parse(ev.data) as NtfyEventPayload;
             if (outer.id) this.lastPolledId = outer.id;
             if (outer.event === 'open') {
-              sendHelloViaRelay();
+              this.clearRelayErrorTimer();
+              if (!this.activeTransport || this.isReconnecting) {
+                sendHelloViaRelay();
+              }
               return;
             }
             const env = await decodeNtfyEnvelope(outer, this.roomCode, this.relaySecret);
@@ -1107,11 +1165,21 @@ export class PosSyncClient {
         es.onerror = () => {
           if (this.destroyed || this.authRejected) return;
           if (this.activeTransport === 'relay') {
-            this.callbacks.onStatusChange(
-              'reconnecting',
-              'relay',
-              'レジと再接続しています...'
-            );
+            // Wait 4s before showing reconnecting UI so normal brief SSE reconnects don't flash an overlay
+            if (this.relayErrorTimer === null && typeof window !== 'undefined') {
+              this.relayErrorTimer = window.setTimeout(() => {
+                this.relayErrorTimer = null;
+                if (this.destroyed || this.authRejected) return;
+                if (this.activeTransport === 'relay' && this.relayEventSource?.readyState !== EventSource.OPEN) {
+                  this.isReconnecting = true;
+                  this.callbacks.onStatusChange(
+                    'reconnecting',
+                    'relay',
+                    'レジと再接続しています...'
+                  );
+                }
+              }, 4000);
+            }
           } else if (!this.activeTransport) {
             this.callbacks.onStatusChange(
               'connecting',
@@ -1137,7 +1205,8 @@ export class PosSyncClient {
       }, 2500);
 
       this.pollFallbackTimer = window.setInterval(async () => {
-        if (this.destroyed || this.activeTransport || this.authRejected) return;
+        if (this.destroyed || this.authRejected) return;
+        if (this.activeTransport && !this.isReconnecting) return;
         try {
           const since = this.lastPolledId || '15s';
           const res = await fetch(`${RELAY_BASE}/${this.h2uTopic}/json?poll=1&since=${since}`);
@@ -1263,6 +1332,8 @@ export class PosSyncClient {
       this.callbacks.onScanResult?.(msg.feedback, msg.requestId);
     } else if (msg.type === 'PONG') {
       if (this.activeTransport) {
+        this.isReconnecting = false;
+        this.clearRelayErrorTimer();
         this.callbacks.onStatusChange('connected', this.activeTransport);
       }
     }
@@ -1352,8 +1423,24 @@ export class PosSyncClient {
   }
 
   disconnect(): void {
+    // Notify host immediately on local/peer channels so closed tabs don't remain as ghost devices
+    if (!this.destroyed && (this.activeTransport === 'local' || this.activeTransport === 'peer')) {
+      const bye: WireEnvelope = {
+        msgId: makeMsgId(),
+        senderId: this.clientId,
+        target: 'host',
+        payload: { type: 'GOODBYE' },
+      };
+      try {
+        if (this.activeTransport === 'local') this.channel?.postMessage(bye);
+        else if (this.conn?.open) this.conn.send(bye);
+      } catch {
+        // ignore
+      }
+    }
     this.destroyed = true;
     this.stopHandshakeTimers();
+    this.clearRelayErrorTimer();
     if (this.heartbeatTimer !== null) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
