@@ -170,33 +170,49 @@ export const PRODUCT_CATEGORIES = [
   'その他',
 ];
 
+export const LEGACY_DEFAULT_SUBTITLE =
+  'ひとつのお買い物が、世界の生産者さんの笑顔につながります';
+export const LEGACY_DEFAULT_WELCOME =
+  'いらっしゃいませ！商品をレジにお持ちください。';
+export const LEGACY_DEFAULT_IMPACT_TITLES = [
+  '小さな一歩が、世界を変える',
+  'あたたかい応援をありがとう！',
+  '笑顔をつなぐ素敵なサポート！',
+  '大きな支援のバトンに感謝！',
+];
+
 export const DEFAULT_IMPACT_TIERS: ImpactTier[] = [
   {
     minAmount: 0,
-    title: '小さな一歩が、世界を変える',
-    message: 'あなたのお買い物が、生産者さんの公正な収入と暮らしを守る一歩になりました！',
+    title: '#おいしいチョコが笑顔をつなぐ（People Tree公式）',
+    message:
+      '「心を込めてつくった農作物を、ふさわしい値段で買い取ることによって日々の生活を支え、つくり手の健康や環境を守り、教育支援などのサポートをしています。」',
   },
   {
     minAmount: 500,
-    title: 'あたたかい応援をありがとう！',
-    message: '生産地の子どもたちが学校へ通い続けるための大きな支えになります。',
+    title: 'つくる人、つかう人がつながって（シャプラニール公式）',
+    message:
+      '「つくる人、つかう人がつながって、地球が笑顔でいっぱいになるように」―身近にある素材や文化を大切にしたものづくりを通じ生産者の生活向上に取り組んでいます。',
   },
   {
     minAmount: 1000,
-    title: '笑顔をつなぐ素敵なサポート！',
-    message: '生産者組合の自立支援や、環境にやさしい農業・手仕事の継続にしっかり届きます。',
+    title: 'ネパールの生産者さんからの声（WSDO）',
+    message:
+      '「一緒に働く仲間ができて、毎日一緒にいられるのが嬉しい。世界のお客様に私たちが作った商品を届けられるのが嬉しい。」',
   },
   {
     minAmount: 2000,
-    title: '大きな支援のバトンに感謝！',
-    message: 'たくさんのフェアトレード商品を選んでいただきありがとうございます！生産地の未来をひらく力になります。',
+    title: 'つくった人びとから届く、顔の見える製品（People Tree公式）',
+    message:
+      '「つくった人びとから届く、顔の見える製品の数々。それらは、商品というより、作品ともいえるほどにつくり手の想いがこめられています。」',
   },
 ];
 
 export const DEFAULT_SETTINGS: BazaarSettings = {
   bazaarName: PROJECT_CONFIG.projectName,
   subtitle: PROJECT_CONFIG.subtitle,
-  welcomeMessage: 'いらっしゃいませ！商品をレジにお持ちください。',
+  welcomeMessage:
+    'いらっしゃいませ！#おいしいチョコが笑顔をつなぐ・南アジアのつくり手の想いに触れるお買い物をどうぞ。',
   soundEnabled: true,
   scanCooldownMs: 1400,
   lowStockThreshold: 3,

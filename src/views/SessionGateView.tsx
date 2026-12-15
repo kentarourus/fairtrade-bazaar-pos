@@ -125,6 +125,8 @@ export function SessionGateView({
   );
   const [requestWriteSync, setRequestWriteSync] = useState(false);
   const [qrScanOpen, setQrScanOpen] = useState(false);
+  const [qrScanError, setQrScanError] = useState<string | null>(null);
+  const [qrFlashState, setQrFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinStatusText, setJoinStatusText] = useState<string | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -942,20 +944,39 @@ export function SessionGateView({
                     <BarcodeScanner
                       mode="qr"
                       active={qrScanOpen}
+                      flashState={qrFlashState}
                       onDetected={(raw) => {
                         const parsed = parsePairingInput(raw);
                         if (parsed?.room) {
+                          setQrScanError(null);
+                          setQrFlashState('ok');
                           setJoinCode4(normalizePin4(parsed.room));
                           if (parsed.channelId) setJoinChannelId(parsed.channelId);
                           if (parsed.mode) setJoinRole(parsed.mode);
                           setQrScanOpen(false);
+                        } else {
+                          setQrFlashState('error');
+                          setQrScanError(
+                            raw.includes('receipt=')
+                              ? 'これはクラウドレシート用QRです。端末接続には親機レジの「端末連携」QRを読み取ってください。'
+                              : '接続用のQRコードではありません。親機レジの「端末連携」QRを読み取ってください。'
+                          );
+                          window.setTimeout(() => setQrFlashState('idle'), 700);
                         }
                       }}
                       overlayMessage="親機レジのQRコードをかざすと4桁コードが自動入力されます"
                     />
+                    {qrScanError && (
+                      <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800">
+                        {qrScanError}
+                      </div>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setQrScanOpen(false)}
+                      onClick={() => {
+                        setQrScanError(null);
+                        setQrScanOpen(false);
+                      }}
                       className="w-full rounded-lg bg-slate-200 py-2 text-xs font-bold text-slate-800"
                     >
                       手入力に戻る
@@ -971,7 +992,10 @@ export function SessionGateView({
                           </label>
                           <button
                             type="button"
-                            onClick={() => setQrScanOpen(true)}
+                            onClick={() => {
+                              setQrScanError(null);
+                              setQrScanOpen(true);
+                            }}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 hover:underline"
                           >
                             <QrCode className="h-3.5 w-3.5" />

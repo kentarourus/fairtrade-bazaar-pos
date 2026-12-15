@@ -1,6 +1,6 @@
 export const PROJECT_CONFIG = {
   projectName: 'R8 フェアトレードバザー',
-  subtitle: 'ひとつのお買い物が、世界の生産者さんの笑顔につながります',
+  subtitle: 'つくる人、つかう人がつながって、地球が笑顔でいっぱいになるように',
   defaultCode4: '2026',
   defaultRegisterId: 'R1',
   defaultTargetRevenue: 170944,

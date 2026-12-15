@@ -19,7 +19,11 @@ import type { CustomerDisplayState } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { CloudReceiptQr } from '../components/CloudReceiptQr';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
-import { resolveCatalogProductImage } from '../utils/catalogImages';
+import {
+  findCatalogEntry,
+  isPlaceholderStory,
+  resolveCatalogProductImage,
+} from '../utils/catalogImages';
 import {
   normalizeRoomCode,
   parsePairingInput,
@@ -55,6 +59,8 @@ export function CustomerView({
   const [activeChannelId, setActiveChannelId] = useState<string | undefined>(channelId);
   const [previewMode, setPreviewMode] = useState(false);
   const [qrPairMode, setQrPairMode] = useState(false);
+  const [qrPairError, setQrPairError] = useState<string | null>(null);
+  const [qrFlashState, setQrFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const [status, setStatus] = useState<ClientStatus>('disconnected');
@@ -126,12 +132,18 @@ export function CustomerView({
 
   const rawState = previewMode ? localPreviewState : remoteState;
 
-  // Hydrate product photos from local catalog if compact HTTPS relay omitted large base64 images
+  // Hydrate product photos and full verbatim stories from local catalog if compact relay truncated them
   const displayState = (() => {
     if (!rawState) return null;
     if (previewMode) return rawState;
 
-    const findLocalImg = (id?: string, jan?: string, name?: string, productCode?: string) => {
+    const findLocalMeta = (
+      id?: string,
+      jan?: string,
+      name?: string,
+      productCode?: string,
+      remoteStory?: string
+    ) => {
       const hit = localPreviewState.showcaseProducts.find(
         (p) =>
           (id && p.id === id) ||
@@ -139,35 +151,56 @@ export function CustomerView({
           (jan && p.jan === jan) ||
           (name && p.name === name)
       );
-      return hit?.imageDataUrl || resolveCatalogProductImage({ id, productCode, name });
+      const catalog = findCatalogEntry({ id, productCode, name });
+      const catalogImg = resolveCatalogProductImage({ id, productCode, name });
+      const fallbackStory =
+        (hit && !isPlaceholderStory(hit.story) ? hit.story : undefined) || catalog?.story;
+      const trimmedRemote = (remoteStory ?? '').trim();
+      const shouldUseFallbackStory =
+        Boolean(fallbackStory) &&
+        (!trimmedRemote ||
+          isPlaceholderStory(trimmedRemote) ||
+          (fallbackStory!.length > trimmedRemote.length &&
+            fallbackStory!.startsWith(trimmedRemote)));
+
+      return {
+        imageDataUrl: hit?.imageDataUrl || catalogImg,
+        story: shouldUseFallbackStory ? fallbackStory! : remoteStory || fallbackStory || '',
+      };
     };
 
     const hydratedShowcase =
       rawState.showcaseProducts.length > 0
-        ? rawState.showcaseProducts.map((p) => ({
-            ...p,
-            imageDataUrl: p.imageDataUrl || findLocalImg(p.id, p.jan, p.name, p.productCode),
-          }))
+        ? rawState.showcaseProducts.map((p) => {
+            const meta = findLocalMeta(p.id, p.jan, p.name, p.productCode, p.story);
+            return {
+              ...p,
+              imageDataUrl: p.imageDataUrl || meta.imageDataUrl,
+              story: meta.story,
+            };
+          })
         : localPreviewState.showcaseProducts;
 
     const hydratedSpotlight = rawState.spotlightProduct
-      ? {
-          ...rawState.spotlightProduct,
-          imageDataUrl:
-            rawState.spotlightProduct.imageDataUrl ||
-            findLocalImg(
-              rawState.spotlightProduct.id,
-              rawState.spotlightProduct.jan,
-              rawState.spotlightProduct.name,
-              rawState.spotlightProduct.productCode
-            ),
-        }
+      ? (() => {
+          const sp = rawState.spotlightProduct;
+          const meta = findLocalMeta(sp.id, sp.jan, sp.name, sp.productCode, sp.story);
+          return {
+            ...sp,
+            imageDataUrl: sp.imageDataUrl || meta.imageDataUrl,
+            story: meta.story,
+          };
+        })()
       : null;
 
-    const hydratedCart = rawState.cart.map((c) => ({
-      ...c,
-      imageDataUrl: c.imageDataUrl || findLocalImg(c.productId, c.jan, c.name, c.productCode),
-    }));
+    const hydratedCart = rawState.cart.map((c) => {
+      const meta = findLocalMeta(c.productId, c.jan, c.name, c.productCode, c.story);
+      return {
+        ...c,
+        imageDataUrl: c.imageDataUrl || meta.imageDataUrl,
+        story: meta.story,
+      };
+    });
 
     return {
       ...rawState,
@@ -190,7 +223,7 @@ export function CustomerView({
     if (!displayState || displayState.phase !== 'idle' || showcaseList.length <= 1) return;
     const timer = window.setInterval(() => {
       setSlideIndex((i) => (i + 1) % showcaseList.length);
-    }, 5500);
+    }, 8000);
     return () => clearInterval(timer);
   }, [displayState?.phase, showcaseList.length]);
 
@@ -277,20 +310,39 @@ export function CustomerView({
               <BarcodeScanner
                 mode="qr"
                 active={qrPairMode}
+                flashState={qrFlashState}
                 onDetected={(raw) => {
                   const parsed = parsePairingInput(raw);
                   if (parsed?.room) {
+                    setQrPairError(null);
+                    setQrFlashState('ok');
                     setActiveRoom(parsed.room);
                     if (parsed.channelId) setActiveChannelId(parsed.channelId);
                     setRoomInput(parsed.room);
                     setQrPairMode(false);
+                  } else {
+                    setQrFlashState('error');
+                    setQrPairError(
+                      raw.includes('receipt=')
+                        ? 'これはクラウドレシート用QRです。端末接続には親機レジの「端末連携」QRを読み取ってください。'
+                        : '接続用のQRコードではありません。親機レジの「端末連携」QRを読み取ってください。'
+                    );
+                    window.setTimeout(() => setQrFlashState('idle'), 700);
                   }
                 }}
                 overlayMessage="親機レジの「お客さん画面用QR」をかざしてください"
               />
+              {qrPairError && (
+                <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800">
+                  {qrPairError}
+                </div>
+              )}
               <button
                 type="button"
-                onClick={() => setQrPairMode(false)}
+                onClick={() => {
+                  setQrPairError(null);
+                  setQrPairMode(false);
+                }}
                 className="w-full rounded-lg bg-slate-100 py-2.5 text-xs font-bold text-slate-700"
               >
                 コード入力に戻る
@@ -316,7 +368,10 @@ export function CustomerView({
               </button>
               <button
                 type="button"
-                onClick={() => setQrPairMode(true)}
+                onClick={() => {
+                  setQrPairError(null);
+                  setQrPairMode(true);
+                }}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
               >
                 <QrCode className="h-4 w-4" />
@@ -594,7 +649,7 @@ export function CustomerView({
                     <div className="text-xs font-black tracking-wider text-emerald-800">
                       商品のストーリー・生産地紹介
                     </div>
-                    <p className="mt-2 text-base font-medium leading-relaxed text-slate-800 sm:text-lg">
+                    <p className="mt-2 max-h-56 overflow-y-auto whitespace-pre-line pr-1 text-sm font-medium leading-relaxed text-slate-800 sm:text-base">
                       {currentSlide.story}
                     </p>
                   </div>
@@ -757,7 +812,7 @@ export function CustomerView({
                       <div className="text-[11px] font-black tracking-wider text-emerald-800">
                         フェアトレード・ストーリー
                       </div>
-                      <p className="mt-1.5 text-base font-medium leading-relaxed text-slate-800">
+                      <p className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-line pr-1 text-sm font-medium leading-relaxed text-slate-800 sm:text-base">
                         {spotlight.story}
                       </p>
                     </div>
@@ -846,7 +901,7 @@ export function CustomerView({
                     sale={displayState.lastCompletedSale}
                     bazaarName={displayState.bazaarName}
                     subtitle={displayState.subtitle}
-                    size={136}
+                    size={212}
                     showActions={false}
                   />
                 </div>

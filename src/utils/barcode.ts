@@ -14,29 +14,42 @@ interface NativeBarcodeDetectorConstructor {
 }
 
 let zxingPrepared = false;
+let zxingPromise: Promise<void> | null = null;
 let nativeJanDetector: NativeBarcodeDetector | null | undefined = undefined;
 let nativeQrDetector: NativeBarcodeDetector | null | undefined = undefined;
+const nativeMissCounter: Record<ScanTargetMode, number> = { jan: 0, qr: 0 };
 
 function getWasmUrl(): string {
   const base = import.meta.env.BASE_URL || './';
   const normalizedBase = base.endsWith('/') ? base : `${base}/`;
-  return new URL(`${normalizedBase}wasm/zxing_reader.wasm`, window.location.href).href;
+  const originBase =
+    (typeof document !== 'undefined' && document.baseURI) || window.location.href;
+  return new URL(`${normalizedBase}wasm/zxing_reader.wasm`, originBase).href;
 }
 
 async function ensureZxingReady(): Promise<void> {
   if (zxingPrepared) return;
-  await prepareZXingModule({
-    overrides: {
-      locateFile: (path: string, prefix: string) => {
-        if (path.endsWith('.wasm')) {
-          return getWasmUrl();
-        }
-        return prefix + path;
+  if (!zxingPromise) {
+    zxingPromise = prepareZXingModule({
+      overrides: {
+        locateFile: (path: string, prefix: string) => {
+          if (path.endsWith('.wasm')) {
+            return getWasmUrl();
+          }
+          return prefix + path;
+        },
       },
-    },
-    fireImmediately: true,
-  });
-  zxingPrepared = true;
+      fireImmediately: true,
+    })
+      .then(() => {
+        zxingPrepared = true;
+      })
+      .catch((err) => {
+        zxingPromise = null;
+        throw err;
+      });
+  }
+  await zxingPromise;
 }
 
 async function getNativeDetector(mode: ScanTargetMode): Promise<NativeBarcodeDetector | null> {
@@ -102,12 +115,20 @@ export async function scanVideoFrame(
         if (!val) continue;
         if (mode === 'jan') {
           const clean = normalizeJan(val);
-          if (/^\d{5,6}$/.test(val) || isValidJan(clean)) return clean;
+          if (/^\d{5,6}$/.test(val) || isValidJan(clean)) {
+            nativeMissCounter.jan = 0;
+            return clean;
+          }
         } else {
+          nativeMissCounter.qr = 0;
           return val;
         }
       }
-      return null;
+      nativeMissCounter[mode] += 1;
+      const wasmInterval = mode === 'qr' ? 2 : 3;
+      if (nativeMissCounter[mode] % wasmInterval !== 0) {
+        return null;
+      }
     } catch {
       // Fall through to WASM if native fails on a frame
     }
@@ -118,13 +139,14 @@ export async function scanVideoFrame(
   const vw = video.videoWidth;
   const vh = video.videoHeight;
 
-  // Crop center region to speed up WASM decoding and keep fine 1D bars sharp
-  const cropW = mode === 'jan' ? Math.round(vw * 0.94) : Math.round(vw * 0.85);
-  const cropH = mode === 'jan' ? Math.round(vh * 0.62) : Math.round(vh * 0.85);
+  // Keep full frame for QR codes (screen/angled QR codes can sit anywhere in view),
+  // and crop center strip in JAN mode so dense 1D bars stay crisp.
+  const cropW = mode === 'jan' ? Math.round(vw * 0.94) : vw;
+  const cropH = mode === 'jan' ? Math.round(vh * 0.62) : vh;
   const sx = Math.round((vw - cropW) / 2);
   const sy = Math.round((vh - cropH) / 2);
 
-  const maxTargetWidth = mode === 'jan' ? 1080 : 640;
+  const maxTargetWidth = mode === 'jan' ? 1080 : 960;
   const scale = Math.min(1, maxTargetWidth / cropW);
   const dw = Math.max(1, Math.round(cropW * scale));
   const dh = Math.max(1, Math.round(cropH * scale));
@@ -139,6 +161,7 @@ export async function scanVideoFrame(
   const imageData = ctx.getImageData(0, 0, dw, dh);
   const results = await readBarcodes(imageData, {
     formats: mode === 'jan' ? ['EAN-13', 'EAN-8', 'Code128'] : ['QRCode'],
+    binarizer: 'LocalAverage',
     tryHarder: true,
     tryRotate: true,
     tryInvert: true,

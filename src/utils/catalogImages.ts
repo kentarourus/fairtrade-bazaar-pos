@@ -111,12 +111,33 @@ export function isLegacySampleCatalog(products: Product[]): boolean {
   return products.length > 0 && products.every((p) => LEGACY_SAMPLE_IDS.has(p.id));
 }
 
-function isPlaceholderStory(story?: string): boolean {
+const LEGACY_R8_STORY_PREFIXES = [
+  'バングラデシュ特産の天然素材ジュート',
+  'バングラデシュの生産団体でジュートや天然素材',
+  'バングラデシュの伝統刺し子（ノクシカタ）',
+  'バングラデシュの土を使い、職人が手仕事で',
+  'バングラデシュの伝統衣装サリーの布をアップサイクル',
+  'ネパールの女性支援団体（WSDOなど）で、伝統の手織布',
+  'ネパールの職人が羊毛フェルトや手編みで',
+  'フィリピン産マスコバド糖などフェアトレード原料を使い',
+  'フィリピン産完熟マンゴーのおいしさを',
+  'マダガスカルの生産者団体が手作業で乾燥させた',
+  'タンザニアの小規模農家が育てた香り豊かなフェアトレードコーヒー粉',
+  'ペルーの山岳地帯で有機栽培された香り高い',
+  'ラオス南部の高原で森林と共生しながら栽培されたフェアトレードコーヒー粉',
+  '甘酸っぱいオレンジの香りと黒糖ミルクチョコ',
+  '九州産抹茶を練りこんだホワイトチョコに香ばしい有機ライスキノアパフ',
+  '爽やかなオレンジ＆レモン風味のフィリングをチョコで包んだ',
+  'ボリビア・ペルー等の有機カカオと黒糖を使い、乳化剤不使用',
+];
+
+export function isPlaceholderStory(story?: string): boolean {
   const s = (story ?? '').trim();
   return (
     !s ||
     /^(People Tree|シャプラニール|その他)のフェアトレード商品です。$/.test(s) ||
-    /^世界の生産地/.test(s)
+    /^世界の生産地/.test(s) ||
+    LEGACY_R8_STORY_PREFIXES.some((prefix) => s.startsWith(prefix))
   );
 }
 
@@ -128,14 +149,16 @@ export function hydrateProductWithCatalog(product: Product): Product {
     product.imageDataUrl || (entry.image ? resolveCatalogImagePath(entry.image) : undefined);
   const nextJan = product.jan?.trim() || entry.jan || '';
   const nextVariant = product.variant?.trim() || entry.variant || '';
+  const wasPlaceholderStory = isPlaceholderStory(product.story);
   const hasRealCountry =
     Boolean(product.countryName?.trim()) &&
     product.countryName !== '世界の生産地' &&
-    product.countryCode !== 'OTHER';
+    product.countryCode !== 'OTHER' &&
+    !(wasPlaceholderStory && Boolean(entry.countryCode) && product.countryCode !== entry.countryCode);
   const nextCountryCode = hasRealCountry ? product.countryCode : entry.countryCode || product.countryCode || 'OTHER';
   const nextCountryName = hasRealCountry ? product.countryName : entry.countryName || product.countryName || '世界の生産地';
   const nextRegion = hasRealCountry ? product.region : entry.region || product.region || 'グローバル';
-  const nextStory = isPlaceholderStory(product.story)
+  const nextStory = wasPlaceholderStory
     ? entry.story || `${entry.company}のフェアトレード商品です。`
     : product.story;
   const nextBadges =

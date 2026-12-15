@@ -3647,7 +3647,7 @@ export function AdminView({
                 sale={receiptModalSale}
                 bazaarName={store.settings.bazaarName}
                 subtitle={store.settings.subtitle}
-                size={156}
+                size={200}
               />
             </div>
           </div>

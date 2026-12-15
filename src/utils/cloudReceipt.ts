@@ -1,4 +1,31 @@
 import type { SaleRecord } from '../types';
+import bazaarCatalog from '../data/bazaar.json';
+import { COUNTRY_PRESETS, DEFAULT_IMPACT_TIERS, resolveImpact } from '../data/presets';
+import { PROJECT_CONFIG } from '../data/projectConfig';
+
+interface CatalogReceiptRef {
+  code: string;
+  name: string;
+  variant?: string;
+  price: number;
+  countryName?: string;
+}
+
+const catalogByCode = new Map<string, CatalogReceiptRef>();
+const catalogByName = new Map<string, CatalogReceiptRef>();
+for (const entry of bazaarCatalog as CatalogReceiptRef[]) {
+  if (entry.code) catalogByCode.set(entry.code, entry);
+  if (entry.name) catalogByName.set(entry.name, entry);
+}
+
+const presetByCode = new Map<string, string>();
+const codeByExactCountryName = new Map<string, string>();
+for (const p of COUNTRY_PRESETS) {
+  if (p.code && p.code !== 'OTHER') {
+    presetByCode.set(p.code, p.name);
+    codeByExactCountryName.set(p.name, p.code);
+  }
+}
 
 export interface CloudReceiptItem {
   name: string;
@@ -24,7 +51,7 @@ export interface CloudReceiptData {
   impactMessage?: string;
 }
 
-interface CompactReceiptPayload {
+interface CompactReceiptPayloadV1 {
   v: 1;
   b: string;
   s?: string;
@@ -37,6 +64,25 @@ interface CompactReceiptPayload {
   rcv: number;
   chg: number;
   c?: string[];
+  m?: string;
+}
+
+type CompactItemV2 = [string, number] | [string, number, number];
+
+interface CompactReceiptPayloadV2 {
+  v: 2;
+  b?: string;
+  s?: string;
+  n: string;
+  r?: string;
+  o?: string;
+  t: number; // unix seconds
+  k: CompactItemV2[]; // [catalogCode, qty] | [catalogCode | "*name", qty, price]
+  tot: number;
+  rcv: number;
+  chg?: number;
+  c?: string[];
+  im?: 1;
   m?: string;
 }
 
@@ -89,42 +135,94 @@ export function saleToCloudReceipt(
 }
 
 export function encodeCloudReceipt(data: CloudReceiptData): string {
-  const buildPayload = (includeMessage: boolean, maxItems: number): CompactReceiptPayload => {
+  const encodeCountries = (countries: string[]) =>
+    countries.slice(0, 8).map((c) => codeByExactCountryName.get(c) ?? c);
+
+  const buildPayloadV2 = (
+    includeMessage: boolean,
+    includeMeta: boolean,
+    maxItems: number
+  ): CompactReceiptPayloadV2 => {
     const sliced = data.items.slice(0, maxItems);
-    const items: Array<[string, number, number]> = sliced.map((it) => [
-      it.name.slice(0, 48),
-      Math.round(it.price),
-      Math.round(it.quantity),
-    ]);
+    const inferredCountries: string[] = [];
+    const seenInferred = new Set<string>();
+    const k: CompactItemV2[] = sliced.map((it) => {
+      const qty = Math.max(1, Math.round(it.quantity));
+      const price = Math.max(0, Math.round(it.price));
+      const match = catalogByName.get(it.name);
+      if (match) {
+        if (match.countryName && !seenInferred.has(match.countryName)) {
+          seenInferred.add(match.countryName);
+          inferredCountries.push(match.countryName);
+        }
+        return price === match.price ? [match.code, qty] : [match.code, qty, price];
+      }
+      return [`*${it.name.slice(0, 32)}`, qty, price];
+    });
     if (data.items.length > maxItems) {
       const rest = data.items.slice(maxItems);
       const restQty = rest.reduce((s, x) => s + x.quantity, 0);
       const restSub = rest.reduce((s, x) => s + x.subtotal, 0);
-      items.push([`ほか${rest.length}品`, restSub, restQty]);
+      k.push([`*ほか${rest.length}品`, restQty, restSub]);
     }
-    const payload: CompactReceiptPayload = {
-      v: 1,
-      b: data.bazaarName.slice(0, 40),
+
+    const tot = Math.round(data.totalAmount);
+    const rcv = Math.round(data.receivedAmount);
+    const chg = Math.round(data.changeAmount);
+    const payload: CompactReceiptPayloadV2 = {
+      v: 2,
       n: data.receiptNo.slice(0, 24),
       t: Math.floor(data.timestamp / 1000),
-      i: items,
-      tot: Math.round(data.totalAmount),
-      rcv: Math.round(data.receivedAmount),
-      chg: Math.round(data.changeAmount),
+      k,
+      tot,
+      rcv,
     };
-    if (data.subtitle) payload.s = data.subtitle.slice(0, 40);
-    if (data.registerId) payload.r = data.registerId.slice(0, 12);
-    if (data.operatorName) payload.o = data.operatorName.slice(0, 20);
-    if (data.countries.length > 0) payload.c = data.countries.slice(0, 8);
-    if (includeMessage && data.impactMessage) payload.m = data.impactMessage.slice(0, 140);
+
+    if (chg !== Math.max(0, rcv - tot)) {
+      payload.chg = chg;
+    }
+    if (data.bazaarName !== PROJECT_CONFIG.projectName) {
+      payload.b = data.bazaarName.slice(0, 40);
+    }
+    if (includeMeta) {
+      if (data.subtitle === undefined) {
+        payload.s = '';
+      } else if (data.subtitle !== PROJECT_CONFIG.subtitle) {
+        payload.s = data.subtitle.slice(0, 40);
+      }
+      if (data.registerId) payload.r = data.registerId.slice(0, 12);
+      if (data.operatorName) payload.o = data.operatorName.slice(0, 20);
+    }
+
+    const sameCountries =
+      inferredCountries.length === data.countries.length &&
+      inferredCountries.every((c, idx) => c === data.countries[idx]);
+    if (!sameCountries && (data.countries.length > 0 || inferredCountries.length > 0)) {
+      payload.c = encodeCountries(data.countries);
+    }
+
+    if (includeMessage && data.impactMessage) {
+      const def = resolveImpact(tot, data.countries, DEFAULT_IMPACT_TIERS);
+      const defaultMsg = `${def.countryLine} ${def.message}`;
+      if (data.impactMessage === defaultMsg) {
+        payload.im = 1;
+      } else {
+        payload.m = data.impactMessage.slice(0, 140);
+      }
+    }
     return payload;
   };
 
   const encoder = new TextEncoder();
-  let token = bytesToBase64Url(encoder.encode(JSON.stringify(buildPayload(true, 20))));
-  // Keep QR code compact and easily scannable on mobile cameras
-  if (token.length > 1400) {
-    token = bytesToBase64Url(encoder.encode(JSON.stringify(buildPayload(false, 15))));
+  const toToken = (p: CompactReceiptPayloadV2) =>
+    bytesToBase64Url(encoder.encode(JSON.stringify(p)));
+
+  let token = toToken(buildPayloadV2(true, true, 20));
+  if (token.length > 420) {
+    token = toToken(buildPayloadV2(true, false, 15));
+  }
+  if (token.length > 420) {
+    token = toToken(buildPayloadV2(false, false, 12));
   }
   return token;
 }
@@ -135,38 +233,128 @@ export function decodeCloudReceipt(token: string): CloudReceiptData | null {
     if (!trimmed || trimmed.length > 4000) return null;
     const bytes = base64UrlToBytes(trimmed);
     const text = new TextDecoder().decode(bytes);
-    const raw = JSON.parse(text) as Partial<CompactReceiptPayload>;
-    if (!raw || raw.v !== 1 || !Array.isArray(raw.i) || typeof raw.tot !== 'number') {
+    const raw = JSON.parse(text) as
+      | Partial<CompactReceiptPayloadV1>
+      | Partial<CompactReceiptPayloadV2>;
+    if (!raw || typeof raw.tot !== 'number') {
       return null;
     }
-    const items: CloudReceiptItem[] = raw.i
-      .filter((row): row is [string, number, number] => Array.isArray(row) && row.length >= 3)
-      .map(([name, price, quantity]) => {
-        const p = Math.max(0, Math.round(Number(price) || 0));
-        const q = Math.max(1, Math.round(Number(quantity) || 1));
-        return {
-          name: String(name || '商品'),
-          price: p,
-          quantity: q,
-          subtotal: p * q,
-        };
-      });
 
-    return {
-      v: 1,
-      bazaarName: String(raw.b || 'フェアトレードバザー'),
-      subtitle: raw.s ? String(raw.s) : undefined,
-      receiptNo: String(raw.n || '---'),
-      registerId: raw.r ? String(raw.r) : undefined,
-      operatorName: raw.o ? String(raw.o) : undefined,
-      timestamp: Math.round((Number(raw.t) || 0) * 1000) || Date.now(),
-      items,
-      totalAmount: Math.max(0, Math.round(Number(raw.tot) || 0)),
-      receivedAmount: Math.max(0, Math.round(Number(raw.rcv) || 0)),
-      changeAmount: Math.max(0, Math.round(Number(raw.chg) || 0)),
-      countries: Array.isArray(raw.c) ? raw.c.map((x) => String(x)).filter(Boolean) : [],
-      impactMessage: raw.m ? String(raw.m) : undefined,
-    };
+    if (raw.v === 2 && Array.isArray(raw.k)) {
+      const inferredCountries: string[] = [];
+      const seenInferred = new Set<string>();
+      const items: CloudReceiptItem[] = [];
+
+      for (const row of raw.k) {
+        if (!Array.isArray(row) || row.length < 2) continue;
+        const key = String(row[0] ?? '');
+        const quantity = Math.max(1, Math.round(Number(row[1]) || 1));
+        if (key.startsWith('*')) {
+          const price = Math.max(0, Math.round(Number(row[2]) || 0));
+          items.push({
+            name: key.slice(1) || '商品',
+            price,
+            quantity,
+            subtotal: price * quantity,
+          });
+          continue;
+        }
+        const entry = catalogByCode.get(key);
+        const name = entry?.name ?? `商品(${key})`;
+        const price =
+          row.length >= 3
+            ? Math.max(0, Math.round(Number(row[2]) || 0))
+            : entry?.price ?? 0;
+        if (entry?.countryName && !seenInferred.has(entry.countryName)) {
+          seenInferred.add(entry.countryName);
+          inferredCountries.push(entry.countryName);
+        }
+        items.push({
+          name,
+          variant: entry?.variant || undefined,
+          price,
+          quantity,
+          subtotal: price * quantity,
+        });
+      }
+
+      const totalAmount = Math.max(0, Math.round(Number(raw.tot) || 0));
+      const receivedAmount = Math.max(0, Math.round(Number(raw.rcv) || 0));
+      const changeAmount =
+        typeof raw.chg === 'number'
+          ? Math.max(0, Math.round(raw.chg))
+          : Math.max(0, receivedAmount - totalAmount);
+      const countries = Array.isArray(raw.c)
+        ? raw.c
+            .map((x) => {
+              const s = String(x);
+              return presetByCode.get(s) ?? s;
+            })
+            .filter(Boolean)
+        : inferredCountries;
+
+      let impactMessage: string | undefined;
+      if (raw.m) {
+        impactMessage = String(raw.m);
+      } else if (raw.im === 1) {
+        const imp = resolveImpact(totalAmount, countries, DEFAULT_IMPACT_TIERS);
+        impactMessage = `${imp.countryLine} ${imp.message}`;
+      }
+
+      return {
+        v: 1,
+        bazaarName: raw.b ? String(raw.b) : PROJECT_CONFIG.projectName,
+        subtitle:
+          raw.s === undefined
+            ? PROJECT_CONFIG.subtitle
+            : raw.s
+            ? String(raw.s)
+            : undefined,
+        receiptNo: String(raw.n || '---'),
+        registerId: raw.r ? String(raw.r) : undefined,
+        operatorName: raw.o ? String(raw.o) : undefined,
+        timestamp: Math.round((Number(raw.t) || 0) * 1000) || Date.now(),
+        items,
+        totalAmount,
+        receivedAmount,
+        changeAmount,
+        countries,
+        impactMessage,
+      };
+    }
+
+    if (raw.v === 1 && Array.isArray(raw.i)) {
+      const items: CloudReceiptItem[] = raw.i
+        .filter((row): row is [string, number, number] => Array.isArray(row) && row.length >= 3)
+        .map(([name, price, quantity]) => {
+          const p = Math.max(0, Math.round(Number(price) || 0));
+          const q = Math.max(1, Math.round(Number(quantity) || 1));
+          return {
+            name: String(name || '商品'),
+            price: p,
+            quantity: q,
+            subtotal: p * q,
+          };
+        });
+
+      return {
+        v: 1,
+        bazaarName: String(raw.b || 'フェアトレードバザー'),
+        subtitle: raw.s ? String(raw.s) : undefined,
+        receiptNo: String(raw.n || '---'),
+        registerId: raw.r ? String(raw.r) : undefined,
+        operatorName: raw.o ? String(raw.o) : undefined,
+        timestamp: Math.round((Number(raw.t) || 0) * 1000) || Date.now(),
+        items,
+        totalAmount: Math.max(0, Math.round(Number(raw.tot) || 0)),
+        receivedAmount: Math.max(0, Math.round(Number(raw.rcv) || 0)),
+        changeAmount: Math.max(0, Math.round(Number(raw.chg) || 0)),
+        countries: Array.isArray(raw.c) ? raw.c.map((x) => String(x)).filter(Boolean) : [],
+        impactMessage: raw.m ? String(raw.m) : undefined,
+      };
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -238,7 +426,7 @@ export function renderReceiptToPngDataUrl(receipt: CloudReceiptData): string {
   const itemsH = Math.max(1, receipt.items.length) * 44 + 40;
   const totalsH = 165;
   const extraH =
-    (receipt.countries.length > 0 ? 54 : 0) + (receipt.impactMessage ? 120 : 0) + 70;
+    (receipt.countries.length > 0 ? 54 : 0) + (receipt.impactMessage ? 156 : 0) + 70;
   const height = headerH + itemsH + totalsH + extraH;
 
   const canvas = document.createElement('canvas');
@@ -346,7 +534,7 @@ export function renderReceiptToPngDataUrl(receipt: CloudReceiptData): string {
     ctx.fillStyle = '#334155';
     ctx.font = '15px "Yu Gothic", "Hiragino Sans", sans-serif';
     const msg = receipt.impactMessage;
-    for (let start = 0; start < msg.length && start < 114; start += 38) {
+    for (let start = 0; start < msg.length && start < 152; start += 38) {
       ctx.fillText(msg.slice(start, start + 38), width / 2, y);
       y += 24;
     }

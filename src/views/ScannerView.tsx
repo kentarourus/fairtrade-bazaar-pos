@@ -81,6 +81,8 @@ export function ScannerView({
   const [activeRoom, setActiveRoom] = useState(normalizeRoomCode(initialRoomCode));
   const [activeChannelId, setActiveChannelId] = useState<string | undefined>(channelId);
   const [qrPairMode, setQrPairMode] = useState(false);
+  const [qrPairError, setQrPairError] = useState<string | null>(null);
+  const [qrFlashState, setQrFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
 
   const [status, setStatus] = useState<ClientStatus>('disconnected');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
@@ -273,11 +275,22 @@ export function ScannerView({
   const handleQrDetected = useCallback((raw: string) => {
     const parsed = parsePairingInput(raw);
     if (parsed?.room) {
-      playBeepOk(soundRef.current);
+      playBeepOk(soundRef.current, soundPresetRef.current);
+      setQrPairError(null);
+      setQrFlashState('ok');
       setRoomInput(parsed.room);
       setActiveRoom(parsed.room);
       if (parsed.channelId) setActiveChannelId(parsed.channelId);
       setQrPairMode(false);
+    } else {
+      playBeepError(soundRef.current);
+      setQrFlashState('error');
+      setQrPairError(
+        raw.includes('receipt=')
+          ? 'これはクラウドレシート用QRです。端末接続には親機レジの「端末連携」QRを読み取ってください。'
+          : '接続用のQRコードではありません。親機レジの「端末連携」QRを読み取ってください。'
+      );
+      window.setTimeout(() => setQrFlashState('idle'), 700);
     }
   }, []);
 
@@ -413,12 +426,21 @@ export function ScannerView({
                   mode="qr"
                   active={qrPairMode}
                   cooldownMs={1500}
+                  flashState={qrFlashState}
                   onDetected={handleQrDetected}
                   overlayMessage="親機レジの「ハンドスキャナー用QR」をかざしてください"
                 />
+                {qrPairError && (
+                  <div className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-3 py-2 text-xs font-bold text-rose-200">
+                    {qrPairError}
+                  </div>
+                )}
                 <button
                   type="button"
-                  onClick={() => setQrPairMode(false)}
+                  onClick={() => {
+                    setQrPairError(null);
+                    setQrPairMode(false);
+                  }}
                   className="w-full rounded-lg bg-slate-800 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   コード手入力に戻る

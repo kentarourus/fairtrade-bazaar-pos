@@ -21,6 +21,9 @@ import type {
 } from '../types';
 import {
   DEFAULT_SETTINGS,
+  LEGACY_DEFAULT_IMPACT_TITLES,
+  LEGACY_DEFAULT_SUBTITLE,
+  LEGACY_DEFAULT_WELCOME,
   resolveImpact,
 } from '../data/presets';
 import { PROJECT_CONFIG } from '../data/projectConfig';
@@ -393,8 +396,9 @@ export function usePosStore(): PosStore {
         dbGetMeta<string>('r8CatalogVersion', targetWsId),
       ]);
 
-      const R8_CATALOG_VERSION = 'r8-2026-v2';
+      const R8_CATALOG_VERSION = 'r8-2026-v3';
       let storedProducts = storedProductsRaw;
+      let activeSettings = storedSettings;
       const shouldSeedCatalog =
         (storedProducts.length === 0 &&
           (!wasInitialized || (r8CatalogVersion !== R8_CATALOG_VERSION && storedSales.length === 0))) ||
@@ -428,6 +432,27 @@ export function usePosStore(): PosStore {
         await dbSetMeta('r8CatalogVersion', R8_CATALOG_VERSION, targetWsId);
       }
 
+      if (r8CatalogVersion !== R8_CATALOG_VERSION) {
+        const upgradeSubtitle = activeSettings.subtitle === LEGACY_DEFAULT_SUBTITLE;
+        const upgradeWelcome = activeSettings.welcomeMessage === LEGACY_DEFAULT_WELCOME;
+        const upgradeTiers =
+          activeSettings.impactTiers.length === LEGACY_DEFAULT_IMPACT_TITLES.length &&
+          activeSettings.impactTiers.every(
+            (t, idx) => t.title === LEGACY_DEFAULT_IMPACT_TITLES[idx]
+          );
+        if (upgradeSubtitle || upgradeWelcome || upgradeTiers) {
+          activeSettings = {
+            ...activeSettings,
+            subtitle: upgradeSubtitle ? DEFAULT_SETTINGS.subtitle : activeSettings.subtitle,
+            welcomeMessage: upgradeWelcome
+              ? DEFAULT_SETTINGS.welcomeMessage
+              : activeSettings.welcomeMessage,
+            impactTiers: upgradeTiers ? DEFAULT_SETTINGS.impactTiers : activeSettings.impactTiers,
+          };
+          await dbSaveSettings(activeSettings, targetWsId);
+        }
+      }
+
       // Normalize legacy session objects into the single production dataset with deterministic channelId
       const normalizedSession: BazaarSession | null = storedSession
         ? {
@@ -435,7 +460,7 @@ export function usePosStore(): PosStore {
             workspaceId: targetWsId,
             mode: 'production',
             channelId: storedSession.passHash.slice(0, 12),
-            registerId: storedSession.registerId || storedSettings.registerId || 'R1',
+            registerId: storedSession.registerId || activeSettings.registerId || 'R1',
             role: storedSession.role === 'host' ? 'admin' : storedSession.role,
           }
         : null;
@@ -469,7 +494,7 @@ export function usePosStore(): PosStore {
       const sortedProds = sortProducts(hydratedStored);
       productsRef.current = sortedProds;
       salesRef.current = storedSales;
-      settingsRef.current = storedSettings;
+      settingsRef.current = activeSettings;
       sessionRef.current = normalizedSession;
       outboxRef.current = storedOutbox;
       cartRef.current = [];
@@ -479,7 +504,7 @@ export function usePosStore(): PosStore {
       setCashCounts(storedCashCounts);
       setAuditLogs(storedAuditLogs);
       setOutbox(storedOutbox);
-      setSettings(storedSettings);
+      setSettings(activeSettings);
       setRoomCode(code);
       setSession(normalizedSession);
       setSessionUnlocked(unlocked);
@@ -2438,6 +2463,25 @@ export function usePosStore(): PosStore {
       settings.impactTiers
     );
 
+    const showcaseProducts = (() => {
+      const pool = products.filter((p) => p.stock > 0);
+      const src = pool.length >= 6 ? pool : products;
+      const sn = src.filter((p) => p.company === 'シャプラニール');
+      const pt = src.filter((p) => p.company === 'People Tree');
+      const other = src.filter((p) => p.company !== 'シャプラニール' && p.company !== 'People Tree');
+      const mixed: Product[] = [];
+      const maxLen = Math.max(sn.length, pt.length);
+      for (let i = 0; i < maxLen && mixed.length < 12; i++) {
+        if (i < sn.length && mixed.length < 12) mixed.push(sn[i]);
+        if (i < pt.length && mixed.length < 12) mixed.push(pt[i]);
+      }
+      for (const p of other) {
+        if (mixed.length >= 12) break;
+        mixed.push(p);
+      }
+      return mixed;
+    })();
+
     return {
       phase,
       bazaarName: settings.bazaarName,
@@ -2448,7 +2492,7 @@ export function usePosStore(): PosStore {
       totalCount,
       spotlightProduct,
       lastCompletedSale,
-      showcaseProducts: products.slice(0, 12),
+      showcaseProducts,
       impactMessageEnabled: impactEnabled,
       cloudReceiptEnabled: settings.cloudReceiptEnabled !== false,
       impactTitle: impactEnabled ? impact.title : '',

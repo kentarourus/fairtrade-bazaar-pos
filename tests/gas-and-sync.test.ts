@@ -654,8 +654,29 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(wb.getWorksheet('手入力レジ（予備・PC用）')!.getCell('B105').numFmt).toBe('@');
   });
 
-  it('公式商品写真のカタログ紐付けとローカル画像ファイル整合性を満たす', () => {
-    const entries = bazaarCatalog as Array<{ code: string; name: string; image?: string }>;
+  it('公式商品写真のカタログ紐付けと高解像度・原文ストーリー整合性を満たす', () => {
+    const readJpegSize = (buf: Buffer): { width: number; height: number } => {
+      let i = 2;
+      while (i + 8 < buf.length) {
+        if (buf[i] !== 0xff) break;
+        const marker = buf[i + 1];
+        if (marker === 0xc0 || marker === 0xc2) {
+          return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+        }
+        const len = buf.readUInt16BE(i + 2);
+        i += 2 + len;
+      }
+      throw new Error('Could not parse JPEG SOF marker');
+    };
+
+    const entries = bazaarCatalog as Array<{
+      company: string;
+      code: string;
+      name: string;
+      jan?: string;
+      story?: string;
+      image?: string;
+    }>;
     expect(entries).toHaveLength(57);
 
     const withImages = entries.filter((item) => Boolean(item.image));
@@ -663,10 +684,20 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(withImages).toHaveLength(57);
     expect(withoutImages).toEqual([]);
 
-    for (const item of withImages) {
+    for (const item of entries) {
+      expect(item.jan ?? '').toBe('');
+      expect((item.story ?? '').length, `Short story for ${item.code}`).toBeGreaterThanOrEqual(100);
       const imgFile = path.resolve('public', item.image!);
       expect(fs.existsSync(imgFile), `Missing image file for ${item.code}: ${imgFile}`).toBe(true);
-      expect(fs.statSync(imgFile).size).toBeGreaterThan(1000);
+      const buf = fs.readFileSync(imgFile);
+      expect(buf.length).toBeGreaterThan(10000);
+      const { width, height } = readJpegSize(buf);
+      const maxDim = Math.max(width, height);
+      if (item.company === 'People Tree') {
+        expect(maxDim, `Low-res People Tree image ${item.code}`).toBeGreaterThanOrEqual(800);
+      } else {
+        expect(maxDim, `Low-res Shapla Neer image ${item.code}`).toBeGreaterThanOrEqual(600);
+      }
     }
 
     expect(resolveCatalogProductImage({ productCode: '8316' })).toContain('product-images/08316.jpg');

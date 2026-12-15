@@ -19,14 +19,16 @@ import urllib.request
 from pathlib import Path
 
 import pymupdf
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "src" / "data" / "bazaar.json"
 OUT_DIR = ROOT / "public" / "product-images"
 
-MAX_SIZE = 480
-JPEG_QUALITY = 84
+MAX_SIZE = 1200
+MIN_SIZE = 640
+JPEG_QUALITY = 90
+USER_UPLOADED_CODES = {"39720", "43124", "43125"}
 
 PDF_SOURCES = {
     "2025winter": "https://shaplaneer.org/wp/wp-content/uploads/2025/11/craftlink_2025winter_catalogue.pdf",
@@ -93,13 +95,13 @@ SN_RECIPES = {
     "06498": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 18},
     "36100": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 7},
     "39147": {"pdf": "2025winter", "pno": 2, "mode": "xref", "idx": 14},
-    "09320": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 33},
-    "09322": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 32},
-    "09323": {"pdf": "2025summer", "pno": 3, "mode": "xref", "idx": 30},
+    "09320": {"pdf": "2022winter", "pno": 1, "mode": "xref", "idx": 9},
+    "09322": {"pdf": "2022winter", "pno": 1, "mode": "xref", "idx": 11},
+    "09323": {"pdf": "2022winter", "pno": 1, "mode": "xref", "idx": 13},
     "39112": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "smask_component": (0.60, 0.55), "auto_trim_pad": 0.08},
     "39113": {"pdf": "2025winter", "pno": 3, "mode": "xref", "idx": 13, "smask_component": (0.45, 0.35), "auto_trim_pad": 0.08},
-    "14089": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 43, "crop_frac": (0.64, 0.40, 0.96, 0.94)},
-    "14090": {"pdf": "2025winter", "pno": 4, "mode": "xref", "idx": 43, "crop_frac": (0.31, 0.42, 0.68, 0.90)},
+    "14089": {"pdf": "2024winter", "pno": 4, "mode": "xref", "idx": 64, "crop_frac": (0.64, 0.55, 0.96, 0.96)},
+    "14090": {"pdf": "2022winter", "pno": 4, "mode": "xref", "idx": 12, "crop_frac": (0.495, 0.31, 0.675, 0.76)},
     "15123": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.33, 0.18, 0.65, 0.90)},
     "39140": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.03, 0.20, 0.36, 0.92)},
     "39149": {"pdf": "2025summer", "pno": 5, "mode": "xref", "idx": 10, "crop_frac": (0.62, 0.18, 0.95, 0.90)},
@@ -124,16 +126,19 @@ def save_optimized_jpeg(img: Image.Image, dest: Path) -> None:
     else:
         rgb = img.convert("RGB")
 
-    # Ensure sensible minimum size for crisp display (upscale very small icons slightly up to 280px)
+    # High-resolution output: upscale smaller catalog cutouts cleanly with gentle unsharp mask,
+    # and preserve sharp detail up to MAX_SIZE (1200px) with 4:4:4 chroma subsampling=0.
     w, h = rgb.size
-    if max(w, h) < 260:
-        scale = 260 / max(w, h)
+    if max(w, h) < MIN_SIZE:
+        scale = MIN_SIZE / max(w, h)
         rgb = rgb.resize((round(w * scale), round(h * scale)), Image.Resampling.LANCZOS)
+        if scale > 1.15:
+            rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.0, percent=70, threshold=3))
     elif max(w, h) > MAX_SIZE:
         rgb.thumbnail((MAX_SIZE, MAX_SIZE), Image.Resampling.LANCZOS)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    rgb.save(dest, format="JPEG", quality=JPEG_QUALITY, optimize=True)
+    rgb.save(dest, format="JPEG", quality=JPEG_QUALITY, subsampling=0, optimize=True)
 
 
 def extract_pdf_image(doc: pymupdf.Document, pno: int, recipe: dict) -> Image.Image:
@@ -275,8 +280,8 @@ def fetch_people_tree_images(pt_items: list[dict], cache_dir: Path) -> dict[str,
             print(f"[PT CACHE] {code} -> {dest.name} ({dest.stat().st_size}B)")
             continue
 
-        fetch_url = img_url + ("&width=600" if "?" in img_url else "?width=600")
-        raw_cache = img_cache_dir / f"{code}.bin"
+        fetch_url = img_url
+        raw_cache = img_cache_dir / f"{code}.full.bin"
         if raw_cache.exists() and not force_pt:
             raw_bytes = raw_cache.read_bytes()
         else:
@@ -378,8 +383,12 @@ def main() -> None:
     sn_saved = fetch_shapla_neer_images(sn_items, scratch_pdfs)
     pt_saved = fetch_people_tree_images(pt_items, scratch_pdfs)
 
-    # Update bazaar.json "image" fields accurately
+    # Update bazaar.json "image" fields accurately while preserving user-provided high-res photos
     all_saved = {**pt_saved, **sn_saved}
+    for code in USER_UPLOADED_CODES:
+        up_file = OUT_DIR / f"{code}.jpg"
+        if up_file.exists():
+            all_saved[code] = up_file
     for item in catalog:
         code = item["code"]
         if code in all_saved:

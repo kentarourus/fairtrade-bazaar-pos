@@ -54,6 +54,7 @@ export function PairingModal({
 }: PairingModalProps) {
   const [scannerQr, setScannerQr] = useState<string>('');
   const [customerQr, setCustomerQr] = useState<string>('');
+  const [zoomTarget, setZoomTarget] = useState<{ label: string; src: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const scannerUrl = buildPairingUrl('scanner', roomCode, channelId);
@@ -64,13 +65,19 @@ export function PairingModal({
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const svgOpts = {
+      type: 'svg' as const,
+      margin: 4,
+      errorCorrectionLevel: 'M' as const,
+      color: { dark: '#000000', light: '#ffffff' },
+    };
     Promise.all([
-      QRCode.toDataURL(scannerUrl, { width: 220, margin: 1, color: { dark: '#0F172A' } }),
-      QRCode.toDataURL(customerUrl, { width: 220, margin: 1, color: { dark: '#0F172A' } }),
-    ]).then(([sQr, cQr]) => {
+      QRCode.toString(scannerUrl, svgOpts),
+      QRCode.toString(customerUrl, svgOpts),
+    ]).then(([sSvg, cSvg]) => {
       if (!active) return;
-      setScannerQr(sQr);
-      setCustomerQr(cQr);
+      setScannerQr(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(sSvg)}`);
+      setCustomerQr(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(cSvg)}`);
     });
     return () => {
       active = false;
@@ -278,13 +285,20 @@ export function PairingModal({
               <p className="mt-1.5 text-xs text-slate-600">
                 QRコードを読み取ってパスワードを入力すると接続できます
               </p>
-              <div className="my-3 flex h-44 w-44 items-center justify-center rounded-lg border border-slate-200 bg-white p-2">
+              <button
+                type="button"
+                onClick={() =>
+                  scannerQr && setZoomTarget({ label: 'ハンドスキャナー（スマホ用）QR', src: scannerQr })
+                }
+                className="my-3 flex h-52 w-52 items-center justify-center rounded-lg border border-slate-200 bg-white p-1"
+                title="タップして拡大表示"
+              >
                 {scannerQr ? (
                   <img src={scannerQr} alt="スキャナー接続QR" className="h-full w-full" />
                 ) : (
                   <div className="text-xs text-slate-400">生成中...</div>
                 )}
-              </div>
+              </button>
               <div className="flex w-full gap-2">
                 <button
                   type="button"
@@ -319,13 +333,21 @@ export function PairingModal({
               <p className="mt-1.5 text-xs text-slate-600">
                 ChromebookでURLを開くか4桁コード＋パスワードを入力してください
               </p>
-              <div className="my-3 flex h-44 w-44 items-center justify-center rounded-lg border border-slate-200 bg-white p-2">
+              <button
+                type="button"
+                onClick={() =>
+                  customerQr &&
+                  setZoomTarget({ label: 'お客さん向け画面（Chromebook用）QR', src: customerQr })
+                }
+                className="my-3 flex h-52 w-52 items-center justify-center rounded-lg border border-slate-200 bg-white p-1"
+                title="タップして拡大表示"
+              >
                 {customerQr ? (
                   <img src={customerQr} alt="お客さん画面接続QR" className="h-full w-full" />
                 ) : (
                   <div className="text-xs text-slate-400">生成中...</div>
                 )}
-              </div>
+              </button>
               <div className="flex w-full gap-2">
                 <button
                   type="button"
@@ -402,6 +424,40 @@ export function PairingModal({
           </div>
         </div>
       </div>
+
+      {zoomTarget && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+          onClick={() => setZoomTarget(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-slate-300 bg-white p-5 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-black text-slate-900">{zoomTarget.label}</span>
+              <button
+                type="button"
+                onClick={() => setZoomTarget(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                aria-label="閉じる"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mx-auto mt-4 h-[300px] w-[300px] rounded-xl border border-slate-200 bg-white p-2">
+              <img src={zoomTarget.src} alt={zoomTarget.label} className="h-full w-full" />
+            </div>
+            <button
+              type="button"
+              onClick={() => setZoomTarget(null)}
+              className="mt-4 w-full rounded-xl bg-slate-900 py-2.5 text-xs font-black text-white hover:bg-slate-800"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

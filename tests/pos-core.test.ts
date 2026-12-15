@@ -1,5 +1,9 @@
+import fs from 'node:fs';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import QRCode from 'qrcode';
+import { PNG } from 'pngjs';
+import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
 import { usePosStore } from '../src/hooks/usePosStore';
 import { describe, expect, it, vi } from 'vitest';
 import type { Product, SaleRecord } from '../src/types';
@@ -11,10 +15,21 @@ import {
   dbGetAllSales,
   dbPutProducts,
   dbRestoreBackupAtomic,
+  dbSaveSettings,
   dbSetMeta,
   getPreRestoreSnapshot,
 } from '../src/utils/db';
-import { createSampleProducts } from '../src/data/presets';
+import {
+  createSampleProducts,
+  DEFAULT_IMPACT_TIERS,
+  DEFAULT_SETTINGS,
+  LEGACY_DEFAULT_IMPACT_TITLES,
+  LEGACY_DEFAULT_SUBTITLE,
+  LEGACY_DEFAULT_WELCOME,
+  resolveImpact,
+} from '../src/data/presets';
+import { PROJECT_CONFIG } from '../src/data/projectConfig';
+import { createBazaarCatalogProducts } from '../src/utils/catalogImages';
 import {
   parseProductsCsvWithReport,
   validateBackupJson,
@@ -502,4 +517,216 @@ it('11. クラウドレシートのURL生成・復号と不正トークン拒否
   expect(direct?.receiptNo).toBe('R1-0042');
   expect(decodeCloudReceipt('not-valid-base64!!!')).toBeNull();
   expect(decodeCloudReceipt('')).toBeNull();
+});
+
+it('12. r8-2026-v2 から v3 移行で旧ストーリー・旧既定文言・生産国のみを最新化しカスタム編集とJANは保持する', async () => {
+  const seeded = createBazaarCatalogProducts().map((p) => {
+    if (p.productCode === '08316') {
+      return {
+        ...p,
+        story: 'バングラデシュ特産の天然素材ジュート（黄麻）を使い、女性職人が一つひとつ手仕事で仕立てたバッグ。女性の自立と収入向上を支えます。',
+      };
+    }
+    if (p.productCode === '39091') {
+      return {
+        ...p,
+        countryCode: 'NP',
+        countryName: 'ネパール',
+        story: 'ネパールの職人が羊毛フェルトや手編みで一つひとつ表情豊かに仕上げたクラフト雑貨。手仕事への公正な対価が地域の暮らしを守ります。',
+      };
+    }
+    if (p.productCode === '078751') {
+      return {
+        ...p,
+        jan: '4524295001116',
+        stock: 5,
+        story: '店舗スタッフ独自の紹介メモです',
+      };
+    }
+    return p;
+  });
+
+  await dbPutProducts(seeded, true, 'default');
+  await dbSaveSettings(
+    {
+      ...DEFAULT_SETTINGS,
+      subtitle: LEGACY_DEFAULT_SUBTITLE,
+      welcomeMessage: LEGACY_DEFAULT_WELCOME,
+      impactTiers: LEGACY_DEFAULT_IMPACT_TITLES.map((title, idx) => ({
+        minAmount: idx * 500,
+        title,
+        message: '旧応援メッセージ',
+      })),
+    },
+    'default'
+  );
+  await dbSetMeta('initialized', true, 'default');
+  await dbSetMeta('r8CatalogVersion', 'r8-2026-v2', 'default');
+
+  const root = createRoot(document.createElement('div'));
+  let store: ReturnType<typeof usePosStore> | null = null;
+  function Harness() {
+    store = usePosStore();
+    return null;
+  }
+  root.render(createElement(Harness));
+  try {
+    await vi.waitFor(() => expect(store?.loaded).toBe(true));
+
+    const bag = store!.products.find((p) => p.productCode === '08316')!;
+    expect(bag.story).toContain('ジュート・ワークス');
+    expect(bag.story).toContain('マチがしっかりあり');
+
+    const coaster = store!.products.find((p) => p.productCode === '39091')!;
+    expect(coaster.countryCode).toBe('BD');
+    expect(coaster.countryName).toBe('バングラデシュ');
+
+    // User-edited story, JAN, and stock remain untouched
+    const milk = store!.products.find((p) => p.productCode === '078751')!;
+    expect(milk.story).toBe('店舗スタッフ独自の紹介メモです');
+    expect(milk.jan).toBe('4524295001116');
+    expect(milk.stock).toBe(5);
+
+    // Legacy untouched settings upgrade cleanly to official verbatim copy
+    expect(store!.settings.subtitle).toBe(PROJECT_CONFIG.subtitle);
+    expect(store!.settings.welcomeMessage).toBe(DEFAULT_SETTINGS.welcomeMessage);
+    expect(store!.settings.impactTiers).toEqual(DEFAULT_IMPACT_TIERS);
+
+    // Showcase includes both Shapla Neer and People Tree
+    const companies = new Set(store!.customerDisplayState.showcaseProducts.map((p) => p.company));
+    expect(companies.has('シャプラニール')).toBe(true);
+    expect(companies.has('People Tree')).toBe(true);
+  } finally {
+    root.unmount();
+  }
+});
+
+it('13. クラウドレシートv2コンパクトQRと端末連携QRをzxing-wasmで実際に読み取れる（v1後方互換含む）', async () => {
+  expect(PROJECT_CONFIG.subtitle.length).toBeLessThanOrEqual(40);
+
+  const countries = ['スイス（加工）', 'バングラデシュ'];
+  const totalAmount = 1535;
+  const imp = resolveImpact(totalAmount, countries, DEFAULT_IMPACT_TIERS);
+  const impactMessage = `${imp.countryLine} ${imp.message}`;
+
+  const sale: SaleRecord = {
+    id: 'sale-qr-v2',
+    receiptNo: 'R1-0105',
+    registerId: 'R1',
+    operatorName: '担当A',
+    timestamp: 1765843200000,
+    businessDate: '2026-12-16',
+    items: [
+      {
+        productId: 'pt-078751',
+        jan: '',
+        productCode: '078751',
+        company: 'People Tree',
+        group: '板チョコ',
+        variant: 'ミルク',
+        name: '板チョコ ミルク',
+        price: 555,
+        quantity: 1,
+        subtotal: 555,
+        countryName: 'スイス（加工）',
+        category: '板チョコ',
+      },
+      {
+        productId: 'sn-08316',
+        jan: '',
+        productCode: '08316',
+        company: 'シャプラニール',
+        group: 'ジュートバッグ',
+        variant: 'ミニ・ねこ',
+        name: 'ジュートミニバッグ ねこ',
+        price: 980,
+        quantity: 1,
+        subtotal: 980,
+        countryName: 'バングラデシュ',
+        category: 'ジュートバッグ',
+      },
+    ],
+    totalAmount,
+    receivedAmount: 2000,
+    changeAmount: 465,
+    status: 'completed',
+    countries,
+    impactMessage,
+  };
+
+  const receiptUrl = buildCloudReceiptUrl(
+    sale,
+    PROJECT_CONFIG.projectName,
+    PROJECT_CONFIG.subtitle,
+    'https://kentarourus.github.io/fairtrade-bazaar-pos/'
+  );
+  const token = new URL(receiptUrl).searchParams.get('receipt')!;
+  expect(token.length).toBeLessThanOrEqual(240);
+
+  const decodedReceipt = decodeCloudReceipt(token)!;
+  expect(decodedReceipt.bazaarName).toBe(PROJECT_CONFIG.projectName);
+  expect(decodedReceipt.subtitle).toBe(PROJECT_CONFIG.subtitle);
+  expect(decodedReceipt.items).toHaveLength(2);
+  expect(decodedReceipt.changeAmount).toBe(465);
+  expect(decodedReceipt.countries).toEqual(countries);
+  expect(decodedReceipt.impactMessage).toBe(impactMessage);
+
+  // Legacy v1 receipt token must continue to decode cleanly
+  const v1Payload = {
+    v: 1,
+    b: '旧バザー',
+    n: 'R1-0001',
+    t: 1765800000,
+    i: [['板チョコ ミルク', 555, 1]],
+    tot: 555,
+    rcv: 1000,
+    chg: 445,
+    c: ['スイス（加工）'],
+    m: 'legacy message',
+  };
+  const v1Token = Buffer.from(JSON.stringify(v1Payload), 'utf-8').toString('base64url');
+  expect(decodeCloudReceipt(v1Token)).toMatchObject({
+    bazaarName: '旧バザー',
+    receiptNo: 'R1-0001',
+    totalAmount: 555,
+    impactMessage: 'legacy message',
+  });
+
+  // Decode generated QR images with real zxing-wasm reader
+  const wasmBinary = fs.readFileSync('node_modules/zxing-wasm/dist/reader/zxing_reader.wasm');
+  await prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
+
+  const pairingUrl =
+    'https://kentarourus.github.io/fairtrade-bazaar-pos/?mode=scanner&room=2026&ch=abcdef123456';
+
+  for (const [targetUrl, level] of [
+    [receiptUrl, 'L'] as const,
+    [pairingUrl, 'M'] as const,
+  ]) {
+    const pngBuf = await QRCode.toBuffer(targetUrl, {
+      width: 220,
+      margin: 4,
+      errorCorrectionLevel: level,
+      color: { dark: '#000000', light: '#ffffff' },
+    });
+    const png = PNG.sync.read(pngBuf);
+    const imgData = {
+      data: new Uint8ClampedArray(png.data),
+      width: png.width,
+      height: png.height,
+      colorSpace: 'srgb' as const,
+    };
+    const results = await readBarcodes(imgData as unknown as ImageData, {
+      formats: ['QRCode'],
+      binarizer: 'LocalAverage',
+      tryHarder: true,
+      tryRotate: true,
+      tryInvert: true,
+      tryDownscale: true,
+      maxNumberOfSymbols: 1,
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0].isValid).toBe(true);
+    expect(results[0].text).toBe(targetUrl);
+  }
 });

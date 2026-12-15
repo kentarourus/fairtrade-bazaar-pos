@@ -240,7 +240,7 @@ export function BarcodeScanner({
     <div
       onClick={() => unlockAudio()}
       className={`relative w-full overflow-hidden rounded-2xl bg-[#1A1715] text-white transition-all ${borderFlashClass} ${
-        compact ? 'aspect-[16/10]' : 'aspect-[4/3] sm:aspect-[16/10]'
+        compact && mode !== 'qr' ? 'aspect-[16/10]' : 'aspect-[4/3] sm:aspect-[16/10]'
       }`}
     >
       <video
@@ -262,7 +262,7 @@ export function BarcodeScanner({
                 : flashState === 'error'
                 ? 'border-rose-400 bg-rose-500/15'
                 : 'border-white/75 bg-black/10'
-            } ${mode === 'jan' ? 'h-28 w-[84%] max-w-sm' : 'h-48 w-48'}`}
+            } ${mode === 'jan' ? 'h-28 w-[84%] max-w-sm' : 'h-44 w-44 sm:h-52 sm:w-52'}`}
           >
             {/* Corner brackets */}
             <span className="absolute -left-1 -top-1 h-5 w-5 rounded-tl-lg border-l-4 border-t-4 border-amber-300" />

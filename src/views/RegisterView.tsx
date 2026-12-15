@@ -1315,7 +1315,7 @@ export function RegisterView({
       {/* Item 9: Change Handoff Protection Modal */}
       {store.lastCompletedSale && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs">
-          <div className="animate-pop-in w-full max-w-md overflow-hidden rounded-2xl border-2 border-emerald-600 bg-white shadow-2xl">
+          <div className="animate-pop-in max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border-2 border-emerald-600 bg-white shadow-2xl">
             <div className="bg-emerald-700 px-5 py-4 text-center text-white">
               <div className="flex items-center justify-center gap-2">
                 <CheckCircle2 className="h-6 w-6" />
@@ -1398,7 +1398,7 @@ export function RegisterView({
                     sale={store.lastCompletedSale}
                     bazaarName={store.settings.bazaarName}
                     subtitle={store.settings.subtitle}
-                    size={112}
+                    size={176}
                     compact
                   />
                 </div>
