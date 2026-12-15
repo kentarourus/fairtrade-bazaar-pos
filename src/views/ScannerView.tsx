@@ -26,7 +26,17 @@ import {
   type TransportKind,
 } from '../utils/sync';
 import { normalizeJan } from '../utils/jan';
-import { playBeepError, playBeepOk, unlockAudio } from '../utils/sound';
+import {
+  getScannerSoundPreset,
+  playBeepError,
+  playBeepOk,
+  playBeepUndo,
+  playScanCapture,
+  SCANNER_SOUND_PRESETS,
+  setScannerSoundPreset,
+  unlockAudio,
+  type ScannerSoundPreset,
+} from '../utils/sound';
 
 interface ScannerViewProps {
   initialRoomCode?: string;
@@ -74,6 +84,7 @@ export function ScannerView({
 
   // Item 10: Quantity multiplier selector (x1 / x2 / x3 / x5)
   const [scanQuantity, setScanQuantity] = useState<number>(1);
+  const [soundPreset, setSoundPreset] = useState<ScannerSoundPreset>(() => getScannerSoundPreset());
 
   const [hostSummary, setHostSummary] = useState<{
     bazaarName: string;
@@ -89,11 +100,28 @@ export function ScannerView({
 
   const clientRef = useRef<PosSyncClient | null>(null);
   const soundRef = useRef(soundEnabled);
+  const soundPresetRef = useRef<ScannerSoundPreset>(soundPreset);
   const scanQuantityRef = useRef(scanQuantity);
   const onKickedRef = useRef(onKicked);
   soundRef.current = soundEnabled;
+  soundPresetRef.current = soundPreset;
   scanQuantityRef.current = scanQuantity;
   onKickedRef.current = onKicked;
+
+  // Automatically unlock mobile Web Audio (iOS Safari / Android Chrome) on the very first touch or key press
+  useEffect(() => {
+    const onFirstGesture = () => {
+      unlockAudio();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { passive: true });
+    window.addEventListener('keydown', onFirstGesture);
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchstart', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeRoom) {
@@ -155,13 +183,13 @@ export function ScannerView({
           setHistory((prev) => [fb, ...prev].slice(0, 10));
           if (fb.status === 'added') {
             setLastAddedItem(fb);
-            playBeepOk(soundRef.current);
+            playBeepOk(soundRef.current, soundPresetRef.current);
             vibrate(40);
             setFlashState('ok');
             // Reset multiplier back to 1 after multi-qty scan to avoid accidental repeat
             if (scanQuantityRef.current > 1) setScanQuantity(1);
           } else if (fb.status === 'undone') {
-            playBeepOk(soundRef.current);
+            playBeepUndo(soundRef.current);
             vibrate([25, 25, 25]);
             setFlashState('ok');
             if (fb.cartQuantity === 0) {
@@ -219,6 +247,8 @@ export function ScannerView({
   const handleJanDetected = useCallback((jan: string, overrideQty?: number) => {
     const clean = normalizeJan(jan);
     if (!clean || !clientRef.current) return;
+    unlockAudio();
+    playScanCapture(soundRef.current);
     const qty = overrideQty ?? scanQuantityRef.current;
     const reqId = clientRef.current.sendBarcode(clean, qty);
     if (!reqId) {
@@ -310,6 +340,9 @@ export function ScannerView({
             type="button"
             onClick={() => {
               unlockAudio();
+              if (!soundEnabled) {
+                playBeepOk(true, soundPreset);
+              }
               onToggleSound();
             }}
             className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
@@ -445,7 +478,10 @@ export function ScannerView({
                   <button
                     key={q}
                     type="button"
-                    onClick={() => setScanQuantity(q)}
+                    onClick={() => {
+                      unlockAudio();
+                      setScanQuantity(q);
+                    }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
                       scanQuantity === q
                         ? 'bg-emerald-600 text-white'
@@ -457,6 +493,38 @@ export function ScannerView({
                 ))}
               </div>
             </div>
+
+            {/* Scanner Sound Preset Selector & 1-Tap Audio Test */}
+            {soundEnabled && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
+                <span className="flex items-center gap-1 text-xs font-bold text-slate-300">
+                  <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                  読取音
+                </span>
+                <div className="flex items-center gap-1">
+                  {SCANNER_SOUND_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        unlockAudio();
+                        setSoundPreset(preset.id);
+                        setScannerSoundPreset(preset.id);
+                        playBeepOk(true, preset.id);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                        soundPreset === preset.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                      title={`${preset.label}（タップで試聴）`}
+                    >
+                      {preset.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Main JAN Camera Scanner */}
             {status === 'connected' || status === 'reconnecting' ? (
