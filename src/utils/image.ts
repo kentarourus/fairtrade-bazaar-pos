@@ -38,3 +38,33 @@ export async function compressImageFile(
 
   return canvas.toDataURL('image/jpeg', quality);
 }
+
+/**
+ * Captures the current frame from a live HTMLVideoElement and compresses it
+ * into a lightweight JPEG data URL matching compressImageFile output.
+ */
+export function compressVideoFrame(
+  video: HTMLVideoElement,
+  maxDimension = 480,
+  quality = 0.82
+): string {
+  const srcW = video.videoWidth || 640;
+  const srcH = video.videoHeight || 480;
+  const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+  const width = Math.max(1, Math.round(srcW * scale));
+  const height = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('画像のキャプチャに失敗しました');
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(video, 0, 0, width, height);
+
+  return canvas.toDataURL('image/jpeg', quality);
+}

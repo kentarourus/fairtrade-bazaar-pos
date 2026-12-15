@@ -52,6 +52,7 @@ import {
 } from '../data/presets';
 import { PROJECT_CONFIG } from '../data/projectConfig';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { PhotoCaptureCamera } from '../components/PhotoCaptureCamera';
 import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
@@ -208,6 +209,7 @@ export function AdminView({
   const [editingForm, setEditingForm] = useState<ProductFormState | null>(null);
   const [isNewProduct, setIsNewProduct] = useState<boolean>(false);
   const [janScannerOpen, setJanScannerOpen] = useState(false);
+  const [photoCameraOpen, setPhotoCameraOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -282,6 +284,7 @@ export function AdminView({
   const openNewForm = (jan = '') => {
     setFormError(null);
     setJanScannerOpen(false);
+    setPhotoCameraOpen(false);
     setIsNewProduct(true);
     setEditingForm(emptyProductForm(jan));
   };
@@ -289,6 +292,7 @@ export function AdminView({
   const openEditForm = (p: Product) => {
     setFormError(null);
     setJanScannerOpen(false);
+    setPhotoCameraOpen(false);
     setIsNewProduct(false);
     setEditingForm(productToForm(p));
   };
@@ -296,6 +300,7 @@ export function AdminView({
   const openDuplicateVariantForm = (p: Product) => {
     setFormError(null);
     setJanScannerOpen(false);
+    setPhotoCameraOpen(false);
     setIsNewProduct(true);
     setEditingForm(cloneForNewVariant(p));
   };
@@ -303,6 +308,7 @@ export function AdminView({
   const closeForm = () => {
     setEditingForm(null);
     setJanScannerOpen(false);
+    setPhotoCameraOpen(false);
     setFormError(null);
     if (prefillJan) onClearPrefillJan();
   };
@@ -2561,7 +2567,13 @@ export function AdminView({
                   <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setJanScannerOpen((v) => !v)}
+                      onClick={() =>
+                        setJanScannerOpen((v) => {
+                          const next = !v;
+                          if (next) setPhotoCameraOpen(false);
+                          return next;
+                        })
+                      }
                       className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
                     >
                       <Camera className="h-3.5 w-3.5" />
@@ -2803,43 +2815,90 @@ export function AdminView({
                 </div>
               </div>
 
-              {/* Photo Upload */}
+              {/* Photo Upload & Live Camera Capture */}
               <div className="rounded-xl border border-slate-300 bg-white p-3.5">
                 <label className="text-xs font-bold text-slate-700">
                   商品写真（お客さん画面に表示・自動で軽量圧縮されます）
                 </label>
-                <div className="mt-2 flex flex-wrap items-center gap-3">
+                <div className="mt-2 flex flex-wrap items-center gap-2.5">
                   {editingForm.imageDataUrl ? (
                     <img
                       src={editingForm.imageDataUrl}
                       alt="プレビュー"
-                      className="h-20 w-28 rounded-lg border border-slate-200 object-cover"
+                      className="h-20 w-28 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
                     />
                   ) : (
                     <div className="flex h-20 w-28 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-400">
                       画像なし
                     </div>
                   )}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100">
-                    <ImagePlus className="h-4 w-4" />
-                    写真を選択 / 撮影
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
-                    />
-                  </label>
-                  {editingForm.imageDataUrl && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setEditingForm({ ...editingForm, imageDataUrl: undefined })}
-                      className="text-xs font-bold text-red-600 hover:underline"
+                      onClick={() =>
+                        setPhotoCameraOpen((v) => {
+                          const next = !v;
+                          if (next) setJanScannerOpen(false);
+                          return next;
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold text-white ${
+                        photoCameraOpen
+                          ? 'bg-red-600 hover:bg-red-700'
+                          : 'bg-slate-900 hover:bg-slate-800'
+                      }`}
                     >
-                      写真を削除
+                      <Camera className="h-4 w-4" />
+                      {photoCameraOpen ? 'カメラを閉じる' : 'カメラで撮影'}
                     </button>
-                  )}
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100">
+                      <Camera className="h-4 w-4" />
+                      端末カメラで撮影
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handlePhotoUpload(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100">
+                      <ImagePlus className="h-4 w-4" />
+                      画像ファイルを選択
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handlePhotoUpload(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {editingForm.imageDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingForm({ ...editingForm, imageDataUrl: undefined })}
+                        className="text-xs font-bold text-red-600 hover:underline"
+                      >
+                        写真を削除
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                <PhotoCaptureCamera
+                  active={photoCameraOpen}
+                  onCapture={(dataUrl) => {
+                    setEditingForm((prev) => (prev ? { ...prev, imageDataUrl: dataUrl } : prev));
+                    setPhotoCameraOpen(false);
+                    showToast('商品写真を撮影しました（「保存」で確定）');
+                  }}
+                  onClose={() => setPhotoCameraOpen(false)}
+                />
               </div>
 
               {/* Certification / Feature Badges */}
