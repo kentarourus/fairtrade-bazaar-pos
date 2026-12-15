@@ -205,6 +205,7 @@ export const DEFAULT_SETTINGS: BazaarSettings = {
   currentOperator: '担当A',
   operators: ['担当A', '担当B', '担当C', '先生・顧問'],
   dailyFloats: {},
+  impactMessageEnabled: true,
   impactTiers: DEFAULT_IMPACT_TIERS,
   spreadsheet: {
     enabled: false,

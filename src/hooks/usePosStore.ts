@@ -1299,6 +1299,7 @@ export function usePosStore(): PosStore {
 
       const now = Date.now();
       const countries = Array.from(new Set(currentCart.map((c) => c.countryName).filter(Boolean)));
+      const impactEnabled = settingsRef.current.impactMessageEnabled !== false;
       const impact = resolveImpact(total, countries, settingsRef.current.impactTiers);
 
       const saleItems = currentCart.map((item) => {
@@ -1335,7 +1336,7 @@ export function usePosStore(): PosStore {
             receivedAmount,
             changeAmount: receivedAmount - total,
             countries,
-            impactMessage: `${impact.countryLine} ${impact.message}`,
+            impactMessage: impactEnabled ? `${impact.countryLine} ${impact.message}` : '',
           },
           workspaceIdRef.current
         );
@@ -2431,6 +2432,7 @@ export function usePosStore(): PosStore {
 
     const amountForImpact =
       phase === 'completed' && lastCompletedSale ? lastCompletedSale.totalAmount : totalAmount;
+    const impactEnabled = settings.impactMessageEnabled !== false;
     const impact = resolveImpact(
       amountForImpact,
       countriesInCart.map((c) => c.name),
@@ -2448,8 +2450,9 @@ export function usePosStore(): PosStore {
       spotlightProduct,
       lastCompletedSale,
       showcaseProducts: products.slice(0, 12),
-      impactTitle: impact.title,
-      impactMessage: `${impact.countryLine} ${impact.message}`,
+      impactMessageEnabled: impactEnabled,
+      impactTitle: impactEnabled ? impact.title : '',
+      impactMessage: impactEnabled ? `${impact.countryLine} ${impact.message}` : '',
       countriesInCart,
       updatedAt: Date.now(),
     };

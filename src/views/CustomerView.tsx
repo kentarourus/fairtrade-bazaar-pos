@@ -644,15 +644,18 @@ export function CustomerView({
                   ¥{displayState.totalAmount.toLocaleString()}
                 </span>
               </div>
-              <div className="mt-3 rounded-lg bg-white/10 px-3.5 py-2.5 text-sm">
-                <div className="flex items-center gap-1.5 text-xs font-black text-emerald-300">
-                  <HeartHandshake className="h-4 w-4" />
-                  <span>{displayState.impactTitle}</span>
-                </div>
-                <p className="mt-0.5 text-xs leading-relaxed text-slate-100 sm:text-sm">
-                  {displayState.impactMessage}
-                </p>
-              </div>
+              {displayState.impactMessageEnabled !== false &&
+                (displayState.impactTitle || displayState.impactMessage) && (
+                  <div className="mt-3 rounded-lg bg-white/10 px-3.5 py-2.5 text-sm">
+                    <div className="flex items-center gap-1.5 text-xs font-black text-emerald-300">
+                      <HeartHandshake className="h-4 w-4" />
+                      <span>{displayState.impactTitle}</span>
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-slate-100 sm:text-sm">
+                      {displayState.impactMessage}
+                    </p>
+                  </div>
+                )}
             </div>
           </section>
 
@@ -761,29 +764,32 @@ export function CustomerView({
                 </div>
               </div>
 
-              <div className="mt-6 rounded-xl border border-slate-300 bg-slate-50 p-6 text-center">
-                <div className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1 text-xs font-bold text-emerald-300">
-                  <HeartHandshake className="h-4 w-4" />
-                  {displayState.impactTitle}
-                </div>
+              {displayState.impactMessageEnabled !== false &&
+                (displayState.impactTitle || displayState.lastCompletedSale.impactMessage) && (
+                  <div className="mt-6 rounded-xl border border-slate-300 bg-slate-50 p-6 text-center">
+                    <div className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1 text-xs font-bold text-emerald-300">
+                      <HeartHandshake className="h-4 w-4" />
+                      {displayState.impactTitle}
+                    </div>
 
-                {displayState.countriesInCart.length > 0 && (
-                  <div className="mt-3 flex flex-wrap justify-center gap-2">
-                    {displayState.countriesInCart.map((c) => (
-                      <CountryTag
-                        key={`${c.code}-${c.name}`}
-                        countryCode={c.code}
-                        countryName={c.name}
-                        size="lg"
-                      />
-                    ))}
+                    {displayState.countriesInCart.length > 0 && (
+                      <div className="mt-3 flex flex-wrap justify-center gap-2">
+                        {displayState.countriesInCart.map((c) => (
+                          <CountryTag
+                            key={`${c.code}-${c.name}`}
+                            countryCode={c.code}
+                            countryName={c.name}
+                            size="lg"
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    <p className="mt-4 text-lg font-bold leading-relaxed text-slate-900 sm:text-xl">
+                      {displayState.lastCompletedSale.impactMessage}
+                    </p>
                   </div>
                 )}
-
-                <p className="mt-4 text-lg font-bold leading-relaxed text-slate-900 sm:text-xl">
-                  {displayState.lastCompletedSale.impactMessage}
-                </p>
-              </div>
             </div>
           </div>
         </main>

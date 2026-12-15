@@ -786,6 +786,7 @@ export function AdminView({
 
     await store.updateSettings({
       ...settingsDraft,
+      impactMessageEnabled: settingsDraft.impactMessageEnabled !== false,
       impactTiers: cleanedTiers,
     });
     showToast('バザー設定を保存しました');
@@ -2300,98 +2301,131 @@ export function AdminView({
 
               {/* Impact Message Tiers */}
               <div className="border-t border-slate-200 pt-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-black text-slate-800">
                       お買い物合計に応じた応援メッセージ（お客さん画面に表示）
                     </h3>
                     <p className="text-xs text-slate-500">
-                      購入商品の生産国名と組み合わせて自動表示されます。
+                      購入商品の生産国名と組み合わせて自動表示されます。不要な場合はOFFにできます。
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSettingsDraft({
-                        ...settingsDraft,
-                        impactTiers: [
-                          ...settingsDraft.impactTiers,
-                          { minAmount: 1500, title: 'あたたかいご支援をありがとう！', message: '' },
-                        ],
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    段階を追加
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settingsDraft.impactMessageEnabled !== false}
+                      onClick={() =>
+                        setSettingsDraft({
+                          ...settingsDraft,
+                          impactMessageEnabled: settingsDraft.impactMessageEnabled === false,
+                        })
+                      }
+                      className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-black transition ${
+                        settingsDraft.impactMessageEnabled !== false
+                          ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                          : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-2.5 w-2.5 rounded-full ${
+                          settingsDraft.impactMessageEnabled !== false ? 'bg-emerald-300' : 'bg-slate-400'
+                        }`}
+                      />
+                      {settingsDraft.impactMessageEnabled !== false ? 'ON（表示する）' : 'OFF（非表示）'}
+                    </button>
+                    {settingsDraft.impactMessageEnabled !== false && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            impactTiers: [
+                              ...settingsDraft.impactTiers,
+                              { minAmount: 1500, title: 'あたたかいご支援をありがとう！', message: '' },
+                            ],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        段階を追加
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="mt-3 space-y-2">
-                  {settingsDraft.impactTiers.map((tier, idx) => (
-                    <div
-                      key={idx}
-                      className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-12"
-                    >
-                      <div className="sm:col-span-2">
-                        <label className="text-[11px] font-bold text-slate-500">金額以上(円)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={tier.minAmount}
-                          onChange={(e) => {
-                            const next = [...settingsDraft.impactTiers];
-                            next[idx] = { ...tier, minAmount: Number(e.target.value) || 0 };
-                            setSettingsDraft({ ...settingsDraft, impactTiers: next });
-                          }}
-                          className="tabular-nums mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
-                        />
-                      </div>
-                      <div className="sm:col-span-4">
-                        <label className="text-[11px] font-bold text-slate-500">見出しタイトル</label>
-                        <input
-                          type="text"
-                          value={tier.title}
-                          onChange={(e) => {
-                            const next = [...settingsDraft.impactTiers];
-                            next[idx] = { ...tier, title: e.target.value };
-                            setSettingsDraft({ ...settingsDraft, impactTiers: next });
-                          }}
-                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
-                        />
-                      </div>
-                      <div className="sm:col-span-5">
-                        <label className="text-[11px] font-bold text-slate-500">メッセージ本文</label>
-                        <input
-                          type="text"
-                          value={tier.message}
-                          onChange={(e) => {
-                            const next = [...settingsDraft.impactTiers];
-                            next[idx] = { ...tier, message: e.target.value };
-                            setSettingsDraft({ ...settingsDraft, impactTiers: next });
-                          }}
-                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                      <div className="flex items-end justify-end sm:col-span-1">
-                        {settingsDraft.impactTiers.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSettingsDraft({
-                                ...settingsDraft,
-                                impactTiers: settingsDraft.impactTiers.filter((_, i) => i !== idx),
-                              });
+                {settingsDraft.impactMessageEnabled === false ? (
+                  <div className="mt-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-3 text-xs font-bold text-slate-500">
+                    応援メッセージは現在 OFF です（お客さん画面の会計中・会計完了画面で非表示になります）。再度 ON にすると設定済みメッセージが復元されます。
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {settingsDraft.impactTiers.map((tier, idx) => (
+                      <div
+                        key={idx}
+                        className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-12"
+                      >
+                        <div className="sm:col-span-2">
+                          <label className="text-[11px] font-bold text-slate-500">金額以上(円)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={tier.minAmount}
+                            onChange={(e) => {
+                              const next = [...settingsDraft.impactTiers];
+                              next[idx] = { ...tier, minAmount: Number(e.target.value) || 0 };
+                              setSettingsDraft({ ...settingsDraft, impactTiers: next });
                             }}
-                            className="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
+                            className="tabular-nums mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label className="text-[11px] font-bold text-slate-500">見出しタイトル</label>
+                          <input
+                            type="text"
+                            value={tier.title}
+                            onChange={(e) => {
+                              const next = [...settingsDraft.impactTiers];
+                              next[idx] = { ...tier, title: e.target.value };
+                              setSettingsDraft({ ...settingsDraft, impactTiers: next });
+                            }}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="text-[11px] font-bold text-slate-500">メッセージ本文</label>
+                          <input
+                            type="text"
+                            value={tier.message}
+                            onChange={(e) => {
+                              const next = [...settingsDraft.impactTiers];
+                              next[idx] = { ...tier, message: e.target.value };
+                              setSettingsDraft({ ...settingsDraft, impactTiers: next });
+                            }}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div className="flex items-end justify-end sm:col-span-1">
+                          {settingsDraft.impactTiers.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettingsDraft({
+                                  ...settingsDraft,
+                                  impactTiers: settingsDraft.impactTiers.filter((_, i) => i !== idx),
+                                });
+                              }}
+                              className="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </form>
 

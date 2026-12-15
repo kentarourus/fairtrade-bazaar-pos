@@ -399,6 +399,19 @@ it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品�
     expect(afterScan.status).toBe('added');
     expect(afterScan.productName).toBe(orange.name);
     await vi.waitFor(() => expect(store!.cart[0]?.productId).toBe(orange.id));
+
+    // Toggle impact message OFF -> customerDisplayState clears impact message/title
+    expect(store!.customerDisplayState.impactMessageEnabled).toBe(true);
+    expect(store!.customerDisplayState.impactMessage.length).toBeGreaterThan(0);
+    await store!.updateSettings({ impactMessageEnabled: false });
+    await vi.waitFor(() => expect(store!.customerDisplayState.impactMessageEnabled).toBe(false));
+    expect(store!.customerDisplayState.impactTitle).toBe('');
+    expect(store!.customerDisplayState.impactMessage).toBe('');
+
+    // Toggle back ON -> impact message returns
+    await store!.updateSettings({ impactMessageEnabled: true });
+    await vi.waitFor(() => expect(store!.customerDisplayState.impactMessageEnabled).toBe(true));
+    expect(store!.customerDisplayState.impactMessage.length).toBeGreaterThan(0);
   } finally {
     root.unmount();
   }

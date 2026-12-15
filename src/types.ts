@@ -259,6 +259,7 @@ export interface BazaarSettings {
   currentOperator: string; // 現在の担当者名
   operators: string[]; // 担当者リスト
   dailyFloats: Record<string, number>; // businessDate -> 釣銭準備金
+  impactMessageEnabled?: boolean; // 応援メッセージ表示ON/OFF（既定true）
   impactTiers: ImpactTier[];
   spreadsheet: SpreadsheetConfig;
 }
@@ -274,6 +275,7 @@ export interface CustomerDisplayState {
   spotlightProduct: Product | null;
   lastCompletedSale: SaleRecord | null;
   showcaseProducts: Product[];
+  impactMessageEnabled?: boolean;
   impactMessage: string;
   impactTitle: string;
   countriesInCart: { code: string; name: string }[];
