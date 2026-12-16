@@ -846,9 +846,9 @@ export function AdminView({
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* System Top Bar */}
-      <header className="no-print sticky top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
+      <header className="no-print sm:sticky sm:top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-          <div className="flex items-center gap-2.5">
+          <div className="contents sm:flex sm:items-center sm:gap-2.5">
             <button
               type="button"
               onClick={onGoHome}
@@ -857,17 +857,17 @@ export function AdminView({
               <Home className="h-4 w-4" />
               メニュー
             </button>
-            <div className="h-5 w-px bg-slate-700" />
+            <div className="hidden h-5 w-px bg-slate-700 sm:block" />
             <h1 className="text-sm font-black tracking-tight sm:text-base">
-              管理コンソール（種類別マスタ・在庫・シート連携）
+              管理画面
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
             {hostSync.enabled && (
               <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-950/70 px-2.5 py-1 text-[11px] font-bold text-sky-200">
                 <Wifi className="h-3.5 w-3.5 text-sky-400" />
-                親機稼働中（{hostSync.devices.length}台）
+                親機・{hostSync.devices.length}台接続
               </span>
             )}
             <SyncStatusBadge
@@ -908,42 +908,44 @@ export function AdminView({
 
         {/* Sub-Navigation Tabs */}
         <div className="border-t border-slate-800 bg-white text-slate-700 shadow-2xs">
-          <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4">
+          <div className="mx-auto grid max-w-6xl grid-cols-5 px-1 sm:px-4">
             {(
               [
-                { id: 'products', label: `商品マスタ (${store.products.length})`, icon: Package },
+                { id: 'products', label: '商品', icon: Package },
                 {
                   id: 'inventory',
-                  label: `在庫管理${inventoryStats.soldOut > 0 ? ` (売切${inventoryStats.soldOut})` : ''}`,
+                  label: '在庫',
                   icon: AlertCircle,
                 },
                 {
                   id: 'sales',
-                  label: `売上・金種表・CSV (¥${salesStats.totalRevenue.toLocaleString()})`,
+                  label: '売上・締め',
                   icon: BarChart3,
                 },
                 {
                   id: 'sheets',
-                  label: `スプレッドシート連携${
+                  label: `同期${
                     store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl
                       ? ' ●'
                       : ''
                   }`,
                   icon: FileSpreadsheet,
                 },
-                { id: 'settings', label: '設定・テスト印刷', icon: Settings },
+                { id: 'settings', label: '設定', icon: Settings },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
+                aria-current={tab === id ? "page" : undefined}
                 onClick={() => {
+                  window.scrollTo(0, 0);
                   setTab(id);
                   if (id === 'settings') setSettingsDraft(store.settings);
                 }}
-                className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3.5 py-3 text-xs font-bold transition ${
+                className={`flex min-h-12 flex-col items-center justify-center gap-1 border-b-2 py-2 text-xs font-bold transition sm:flex-row sm:gap-2 sm:text-sm ${
                   tab === id
-                    ? 'border-slate-900 text-slate-900'
+                    ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
               >
@@ -957,7 +959,7 @@ export function AdminView({
 
       {/* Toast */}
       {toastMsg && (
-        <div className="no-print fixed bottom-5 right-5 z-50 animate-pop-in flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-xl">
+        <div role="status" className="no-print fixed bottom-5 right-5 max-w-[90vw] z-50 animate-pop-in flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-xl">
           <Check className="h-4 w-4 text-emerald-400" />
           {toastMsg}
         </div>
@@ -1056,7 +1058,7 @@ export function AdminView({
             </div>
 
             {/* Group Filter Strip */}
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1 sm:flex-wrap">
               {productGroups.map((g) => (
                 <button
                   key={g}

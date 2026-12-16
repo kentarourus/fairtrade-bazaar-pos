@@ -64,6 +64,8 @@ function PosApp() {
   const [adminPassInput, setAdminPassInput] = useState('');
   const [adminPassError, setAdminPassError] = useState<string | null>(null);
 
+  useEffect(() => { window.scrollTo(0, 0); }, [mode]);
+
   useEffect(() => {
     if (store.sessionUnlocked && mode === 'home' && window.location.search) {
       const cleanUrl = `${window.location.pathname}${window.location.hash}`;

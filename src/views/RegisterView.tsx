@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -163,6 +163,32 @@ export function RegisterView({
   const [flashState, setFlashState] = useState<'idle' | 'ok' | 'error'>('idle');
   const [clockText, setClockText] = useState<string>(() => formatClock());
 
+  const headerRef = useRef<HTMLElement>(null);
+  const cartRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const measure = () => header.parentElement?.style.setProperty('--toolbar', header.offsetHeight + 'px');
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (registerStep === 'payment' && window.matchMedia('(width < 64rem)').matches) {
+      window.scrollTo(0, 0);
+    }
+  }, [registerStep]);
+
+  function resetSearch() {
+    setManualInput('');
+    setSelectedCompany('すべて');
+    setSelectedGroup('すべて');
+    searchRef.current?.focus();
+  }
+
   // Reset tender & return to items step whenever cart becomes empty
   useEffect(() => {
     if (store.cart.length === 0) {
@@ -301,7 +327,7 @@ export function RegisterView({
 
   const receivedAmount = Math.max(0, Number(receivedInput) || 0);
   const changeAmount = receivedAmount - store.totalAmount;
-  const canCheckout = !checkingOut && store.cart.length > 0 && receivedAmount >= store.totalAmount;
+  const canCheckout = Number.isSafeInteger(receivedAmount) && !checkingOut && store.cart.length > 0 && receivedAmount >= store.totalAmount;
 
   const smartCashSuggestions = useMemo(
     () => buildSmartCashSuggestions(store.totalAmount),
@@ -409,7 +435,7 @@ export function RegisterView({
         </span>
       );
     }
-    if (p.stock <= store.settings.lowStockThreshold) {
+    if (avail <= store.settings.lowStockThreshold) {
       return (
         <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-900">
           残{avail}
@@ -433,20 +459,20 @@ export function RegisterView({
   return (
     <div className="flex min-h-screen flex-col bg-slate-100 pb-20 text-slate-900 lg:pb-0">
       {/* Store POS Top Utility Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 px-3 py-2 text-white sm:px-4">
+      <header ref={headerRef} className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 px-3 py-2 text-white sm:px-4">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="contents sm:flex sm:items-center sm:gap-2">
             <button
               type="button"
-              onClick={onGoHome}
+              aria-label="メニューに戻る" onClick={onGoHome}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-slate-100 hover:bg-slate-700"
             >
               <Home className="h-4 w-4" />
               <span className="hidden sm:inline">メニュー</span>
             </button>
-            <div className="h-5 w-px bg-slate-700" />
-            <div className="flex items-center gap-2">
-              <h1 className="max-w-[160px] truncate text-sm font-black tracking-tight sm:max-w-none sm:text-base">
+            <div className="hidden h-5 w-px bg-slate-700 sm:block" />
+            <div className="max-sm:sr-only flex items-center gap-2">
+              <h1 className="max-w-[160px] truncate text-sm font-black tracking-tight sm:max-w-48 sm:text-base">
                 {store.settings.bazaarName}
               </h1>
               <span className="hidden rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-400 md:inline">
@@ -455,7 +481,7 @@ export function RegisterView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-1.5">
             {/* Item 17: Quick Operator Switcher */}
             <label className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-bold text-slate-200">
               <User className="h-3.5 w-3.5 text-emerald-400" />
@@ -463,7 +489,7 @@ export function RegisterView({
                 value={store.settings.currentOperator}
                 onChange={(e) => store.setCurrentOperator(e.target.value)}
                 aria-label="担当者選択"
-                className="bg-transparent text-xs font-bold text-white outline-none"
+                className="min-h-9 max-w-28 bg-transparent text-xs font-bold text-white outline-none"
               >
                 {store.settings.operators.map((op) => (
                   <option key={op} value={op} className="bg-slate-900 text-white">
@@ -501,6 +527,7 @@ export function RegisterView({
                 unlockAudio();
                 setCameraOpen((v) => !v);
               }}
+              aria-label="カメラ" aria-pressed={cameraOpen}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                 cameraOpen
                   ? 'bg-emerald-600 text-white hover:bg-emerald-500'
@@ -557,7 +584,7 @@ export function RegisterView({
 
             <button
               type="button"
-              onClick={() => onOpenAdminWithJan(undefined, 'products')}
+              aria-label="商品管理" onClick={() => onOpenAdminWithJan(undefined, 'products')}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-slate-100 hover:bg-slate-700"
             >
               <Package className="h-4 w-4 text-amber-400" />
@@ -568,16 +595,16 @@ export function RegisterView({
       </header>
 
       {/* Main Split POS Workspace */}
-      <main className="mx-auto grid w-full max-w-[1440px] flex-1 gap-3 p-3 lg:grid-cols-12">
+      <main className="mx-auto grid w-full grid-cols-1 max-w-[1440px] flex-1 gap-3 p-3 lg:grid-cols-12">
         {/* LEFT PANE: Scanning & Catalog (hidden on mobile/portrait when in Payment step) */}
         <section
-          className={`flex flex-col gap-3 lg:col-span-7 ${
+          className={`min-w-0 flex-col gap-3 lg:col-span-7 ${
             registerStep === 'payment' ? 'hidden lg:flex' : 'flex'
           }`}
         >
           {/* Fixed-Height Scan Status Bar */}
           <div
-            className={`flex min-h-[54px] flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm font-bold transition-colors ${
+            role="status" className={`flex min-h-[54px] flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm font-bold transition-colors ${
               !store.lastFeedback
                 ? 'border-slate-300 bg-white text-slate-600'
                 : store.lastFeedback.status === 'added' || store.lastFeedback.status === 'undone'
@@ -646,10 +673,10 @@ export function RegisterView({
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
-                type="text"
+                ref={searchRef} type="search" aria-label="商品検索"
                 value={manualInput}
                 onChange={(e) => setManualInput(e.target.value)}
-                placeholder="JANコード / 商品番号(例: 39141) / 種類名(例: 抹茶, オレンジ)で検索"
+                placeholder="商品名・品番・JANで検索"
                 className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10"
               />
             </div>
@@ -686,7 +713,7 @@ export function RegisterView({
                     >
                       <div className="min-w-0">
                         <div className="truncate text-xs font-black text-slate-900">
-                          {p.variant || p.name}
+                          {p.name}
                         </div>
                         <div className="tabular-nums text-[11px] font-bold text-emerald-700">
                           ¥{p.price.toLocaleString()}
@@ -708,7 +735,7 @@ export function RegisterView({
           <div className="flex flex-wrap gap-1.5">
             {companies.map((co) => (
               <button
-                key={co.name}
+                key={co.name} aria-pressed={selectedCompany === co.name}
                 type="button"
                 onClick={() => {
                   setSelectedCompany(co.name);
@@ -737,12 +764,12 @@ export function RegisterView({
           </div>
 
           {/* Product Group Tabs */}
-          <div className="flex gap-1.5 overflow-x-auto border-b border-slate-300 pb-2">
+          <div className="no-scrollbar flex gap-1.5 overflow-x-auto border-b border-slate-300 pb-2 sm:flex-wrap">
             {groups.map((grp) => (
               <button
                 key={grp}
                 type="button"
-                onClick={() => setSelectedGroup(grp)}
+                aria-pressed={selectedGroup === grp} onClick={() => setSelectedGroup(grp)}
                 className={`shrink-0 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
                   selectedGroup === grp
                     ? 'bg-slate-900 text-white'
@@ -753,6 +780,13 @@ export function RegisterView({
               </button>
             ))}
           </div>
+
+          {(manualInput || selectedCompany !== 'すべて' || selectedGroup !== 'すべて') && (
+            <div className="flex items-center justify-between text-sm font-bold">
+              <span role="status">検索結果 {filteredProducts.length}件</span>
+              <button type="button" onClick={resetSearch} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-emerald-800">絞り込みを解除</button>
+            </div>
+          )}
 
           {/* Store POS Product Grid (Larger images & touch-friendly cards) */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
@@ -789,7 +823,7 @@ export function RegisterView({
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-xs font-bold text-slate-400">
-                          NO IMAGE
+                          写真なし
                         </div>
                       )}
                       <div className="absolute right-1.5 top-1.5">{renderStockPill(p)}</div>
@@ -855,7 +889,7 @@ export function RegisterView({
               該当する商品がありません。
               <button
                 type="button"
-                onClick={() => onOpenAdminWithJan(undefined, 'products')}
+                aria-label="商品管理" onClick={() => onOpenAdminWithJan(undefined, 'products')}
                 className="ml-2 font-bold text-emerald-700 underline"
               >
                 管理画面で商品を追加
@@ -865,7 +899,7 @@ export function RegisterView({
         </section>
 
         {/* RIGHT PANE: Digital POS Display + Step Switcher (Cart vs Payment) */}
-        <section className="flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm lg:sticky lg:top-[60px] lg:col-span-5 lg:max-h-[calc(100vh-76px)]">
+        <section ref={cartRef} aria-label="お会計明細" className="checkout-pane flex min-w-0 flex-col overflow-clip rounded-xl border border-slate-300 bg-white shadow-sm lg:sticky lg:col-span-5">
           {/* Always-Visible Digital POS Total Display Monitor */}
           <div className="bg-slate-900 px-4 py-3 text-white">
             <div className="flex items-center justify-between text-xs font-bold text-slate-400">
@@ -879,11 +913,12 @@ export function RegisterView({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!window.confirm(`カートの${store.totalCount}点をすべて削除しますか？`)) return;
                       store.clearCart();
                       setReceivedInput('');
                       setTenderLog([]);
                     }}
-                    className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-300 hover:bg-red-600 hover:text-white"
+                    className="inline-flex items-center gap-1 rounded bg-slate-800 px-3 py-2 text-xs font-bold text-red-200 hover:bg-red-600 hover:text-white"
                   >
                     <Trash2 className="h-3 w-3" />
                     全クリア
@@ -903,7 +938,7 @@ export function RegisterView({
               <button
                 type="button"
                 onClick={() => setRegisterStep('items')}
-                className={`rounded-md py-1.5 transition ${
+                className={`min-h-10 rounded-md py-1.5 transition ${
                   registerStep === 'items'
                     ? 'bg-white text-slate-900'
                     : 'text-slate-300 hover:text-white'
@@ -915,10 +950,10 @@ export function RegisterView({
                 type="button"
                 disabled={store.cart.length === 0}
                 onClick={() => setRegisterStep('payment')}
-                className={`rounded-md py-1.5 transition disabled:opacity-40 ${
+                className={`min-h-10 rounded-md py-1.5 transition disabled:text-slate-400 ${
                   registerStep === 'payment'
                     ? 'bg-emerald-500 text-slate-950'
-                    : 'text-emerald-300 hover:text-white'
+                    : 'text-emerald-200 hover:text-white'
                 }`}
               >
                 2. お支払い・お釣り
@@ -929,7 +964,7 @@ export function RegisterView({
           {/* STEP 1: RECEIPT LINE ITEMS */}
           {registerStep === 'items' && (
             <>
-              <div className="min-h-[180px] flex-1 overflow-y-auto border-b border-slate-200">
+              <div className="min-h-0 flex-1 overflow-y-auto border-b border-slate-200">
                 {store.cart.length === 0 ? (
                   <div className="flex h-full min-h-[180px] flex-col items-center justify-center p-4 text-center text-slate-400">
                     <ScanBarcode className="h-9 w-9 text-slate-300" />
@@ -937,11 +972,11 @@ export function RegisterView({
                       スキャン待機中（カートは空です）
                     </p>
                     <p className="mt-0.5 text-xs text-slate-400">
-                      バーコード読取、または左の一覧から商品を選んでください
+                      バーコード読取、または一覧から商品を選んでください
                     </p>
                   </div>
                 ) : (
-                  <table className="w-full text-left text-xs">
+                  <table className="cart-table w-full text-left text-xs">
                     <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500">
                       <tr>
                         <th className="px-3 py-2 font-bold">商品名・種類</th>
@@ -968,8 +1003,8 @@ export function RegisterView({
                                 <button
                                   type="button"
                                   onClick={() => store.updateCartQty(item.productId, -1)}
-                                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                                  aria-label="減らす"
+                                  className="flex size-11 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                  aria-label={`${item.name}を減らす`}
                                 >
                                   <Minus className="h-4 w-4" />
                                 </button>
@@ -980,12 +1015,12 @@ export function RegisterView({
                                   type="button"
                                   disabled={atLimit}
                                   onClick={() => store.updateCartQty(item.productId, 1)}
-                                  className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
+                                  className={`flex size-11 items-center justify-center rounded-lg border ${
                                     atLimit
                                       ? 'border-slate-200 bg-slate-100 text-slate-300'
                                       : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                                   }`}
-                                  aria-label="増やす"
+                                  aria-label={`${item.name}を増やす`}
                                   title={atLimit ? '在庫上限です' : '1つ増やす'}
                                 >
                                   <Plus className="h-4 w-4" />
@@ -999,8 +1034,8 @@ export function RegisterView({
                               <button
                                 type="button"
                                 onClick={() => store.removeFromCart(item.productId)}
-                                className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                aria-label="削除"
+                                className="inline-grid size-11 place-items-center rounded-lg text-red-700 hover:bg-red-50"
+                                aria-label={`${item.name}を削除`}
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
@@ -1039,12 +1074,12 @@ export function RegisterView({
 
           {/* STEP 2: FOCUSED CASH PAYMENT & CHANGE PANEL (Item 8) */}
           {registerStep === 'payment' && (
-            <div className="flex flex-1 flex-col justify-between overflow-y-auto bg-slate-50 p-3.5">
-              <div className="space-y-3">
+            <div className="flex min-h-0 flex-1 flex-col bg-slate-50">
+              <div className="min-h-0 flex-1 space-y-2 p-2.5 lg:overflow-y-auto">
                 <button
                   type="button"
                   onClick={() => setRegisterStep('items')}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 lg:hidden"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   商品追加・明細に戻る
@@ -1052,37 +1087,36 @@ export function RegisterView({
 
                 {/* Received & Change / Shortage Big Boxes */}
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border-2 border-slate-300 bg-white px-3 py-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-black text-slate-500">お預かり金額</span>
+                  <div className="rounded-xl border-2 border-slate-300 bg-white px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between">
+                      <span className="text-xs font-black text-slate-600">お預かり</span>
                       <button
                         type="button"
                         onClick={() => setShowNumpad((v) => !v)}
-                        className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 hover:underline"
+                        className="inline-flex min-h-8 items-center gap-0.5 text-xs font-bold text-slate-700 hover:underline"
                       >
                         <Keyboard className="h-3 w-3" />
                         {showNumpad ? '閉じる' : 'テンキー'}
                       </button>
                     </div>
-                    <div className="mt-0.5 flex items-center">
+                    <div className="flex items-center">
                       <span className="mr-1 text-base font-bold text-slate-400">¥</span>
                       <input
-                        type="number"
+                        aria-label="お預かり金額" type="text" autoComplete="off"
                         inputMode="numeric"
-                        min={0}
                         value={receivedInput}
                         onChange={(e) => {
                           setCheckoutError(null);
-                          setReceivedInput(e.target.value.replace(/[^\d]/g, ''));
+                          setReceivedInput(e.target.value.normalize('NFKC').replace(/[^\d]/g, ''));
                         }}
                         placeholder="0"
-                        className="tabular-nums w-full bg-transparent text-3xl font-black text-slate-900 outline-none"
+                        className="tabular-nums min-w-0 w-full bg-transparent text-xl sm:text-2xl font-black text-slate-900 outline-none"
                       />
                     </div>
                   </div>
 
                   <div
-                    className={`rounded-xl border-2 px-3 py-2.5 ${
+                    className={`rounded-xl border-2 px-3 py-2 ${
                       changeAmount >= 0
                         ? 'border-emerald-600 bg-emerald-50'
                         : 'border-red-400 bg-red-50'
@@ -1096,7 +1130,7 @@ export function RegisterView({
                       {changeAmount < 0 ? '不足金額（あと）' : 'お釣り'}
                     </div>
                     <div
-                      className={`tabular-nums mt-0.5 text-3xl font-black ${
+                      className={`tabular-nums mt-0.5 text-xl sm:text-2xl font-black ${
                         changeAmount >= 0 ? 'text-emerald-700' : 'text-red-600'
                       }`}
                     >
@@ -1109,8 +1143,8 @@ export function RegisterView({
 
                 {/* Item 8: Denomination Input History Trail */}
                 {tenderLog.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]">
-                    <span className="font-bold text-slate-400">入力履歴:</span>
+                  <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px]">
+                    <span className="font-bold text-slate-400">履歴:</span>
                     {tenderLog.slice(-6).map((step, idx) => (
                       <span
                         key={idx}
@@ -1124,8 +1158,8 @@ export function RegisterView({
 
                 {/* 1) One-Tap Exact / Candidate Amount Set */}
                 {smartCashSuggestions.length > 0 && (
-                  <div className="rounded-xl border border-emerald-200 bg-white p-2.5">
-                    <div className="mb-1.5 text-[11px] font-black text-emerald-900">
+                  <div className="rounded-xl border border-emerald-200 bg-white p-2">
+                    <div className="mb-1 text-[11px] font-black text-emerald-900">
                       金額をそのままセット（ワンタップ）
                     </div>
                     <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
@@ -1136,7 +1170,7 @@ export function RegisterView({
                             key={s.amount}
                             type="button"
                             onClick={() => setSuggestedAmount(s.amount, s.isExact ? 'ちょうど' : undefined)}
-                            className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border-2 px-1.5 py-2 transition active:scale-[0.97] ${
+                            className={`flex min-h-[44px] flex-col items-center justify-center rounded-lg border-2 px-1 py-1.5 transition active:scale-[0.97] ${
                               s.isExact
                                 ? isSelected
                                   ? 'border-emerald-700 bg-emerald-700 text-white shadow-sm'
@@ -1264,23 +1298,24 @@ export function RegisterView({
                   </div>
                 )}
 
-                {checkoutError && (
-                  <p className="text-xs font-bold text-red-600">{checkoutError}</p>
-                )}
               </div>
+              <div className="checkout-confirm sticky bottom-0 shrink-0 border-t border-slate-200 bg-white p-3">
+                {checkoutError && <p role="alert" className="mb-2 text-sm font-bold text-red-700">{checkoutError}</p>}
 
-              <button
-                type="button"
-                disabled={!canCheckout}
-                onClick={handleCompleteCheckout}
-                className="mt-3 w-full rounded-xl bg-emerald-700 py-4 text-base font-black text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:bg-slate-300 disabled:text-slate-500"
-              >
-                {receivedAmount < store.totalAmount
-                  ? `あと ¥${(store.totalAmount - receivedAmount).toLocaleString()} 不足しています`
-                  : changeAmount === 0
-                  ? '会計を確定する（ちょうど・お釣りなし）'
-                  : `会計を確定する（お釣り ¥${changeAmount.toLocaleString()}）`}
-              </button>
+                <button
+                  type="button"
+                  disabled={!canCheckout}
+                  onClick={handleCompleteCheckout}
+                  className="w-full rounded-xl bg-emerald-700 py-4 text-base font-black text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:bg-slate-300 disabled:text-slate-500"
+                >
+                  {!Number.isSafeInteger(receivedAmount) ? 'お預かり金額を確認してください'
+                    : checkingOut ? '会計処理中…' : receivedAmount < store.totalAmount
+                    ? `あと ¥${(store.totalAmount - receivedAmount).toLocaleString()} 不足しています`
+                    : changeAmount === 0
+                    ? '会計を確定する（ちょうど・お釣りなし）'
+                    : `会計を確定する（お釣り ¥${changeAmount.toLocaleString()}）`}
+                </button>
+              </div>
             </div>
           )}
         </section>
@@ -1288,15 +1323,17 @@ export function RegisterView({
 
       {/* Mobile / Portrait Tablet Sticky Bottom Checkout Bar */}
       {registerStep === 'items' && (
-        <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-3 border-t border-slate-800 bg-slate-900 px-4 py-3 text-white shadow-2xl lg:hidden">
+        <div className="checkout-bar fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 border-t border-slate-800 bg-slate-900 px-3 py-3 text-white shadow-2xl lg:hidden">
           <div>
             <div className="text-[11px] font-bold text-slate-400">
               合計（{store.totalCount}点）
             </div>
-            <div className="tabular-nums text-2xl font-black text-emerald-400">
+            <div className="tabular-nums text-xl font-black text-emerald-400 sm:text-2xl">
               ¥{store.totalAmount.toLocaleString()}
             </div>
           </div>
+          <button type="button" onClick={() => cartRef.current?.scrollIntoView({ block: 'start' })}
+            className="ml-auto min-h-11 rounded-xl border border-slate-500 px-3 text-sm font-bold">明細</button>
           <button
             type="button"
             disabled={store.cart.length === 0}
@@ -1304,7 +1341,7 @@ export function RegisterView({
               unlockAudio();
               setRegisterStep('payment');
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-black text-white hover:bg-emerald-500 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-3 text-sm font-black text-white hover:bg-emerald-800 disabled:opacity-40"
           >
             お支払いへ
             <ArrowRight className="h-4 w-4" />
@@ -1314,12 +1351,12 @@ export function RegisterView({
 
       {/* Item 9: Change Handoff Protection Modal */}
       {store.lastCompletedSale && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs">
-          <div className="animate-pop-in max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border-2 border-emerald-600 bg-white shadow-2xl">
-            <div className="bg-emerald-700 px-5 py-4 text-center text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 sm:p-4 backdrop-blur-xs">
+          <div className="animate-pop-in flex max-h-[94vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border-2 border-emerald-600 bg-white shadow-2xl">
+            <div className="shrink-0 bg-emerald-700 px-5 py-3.5 text-center text-white">
               <div className="flex items-center justify-center gap-2">
                 <CheckCircle2 className="h-6 w-6" />
-                <h2 className="text-xl font-black">会計完了・お釣りをお渡しください</h2>
+                <h2 className="text-lg sm:text-xl font-black">{store.lastCompletedSale.changeAmount > 0 ? '会計完了・お釣りをお渡しください' : '会計完了・お釣りはありません'}</h2>
               </div>
               <div className="mt-0.5 font-mono text-xs text-emerald-100">
                 伝票番号: {store.lastCompletedSale.receiptNo} ／ 担当:{' '}
@@ -1327,30 +1364,30 @@ export function RegisterView({
               </div>
             </div>
 
-            <div className="p-5">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
               {/* Biggest Change Display in the Entire Screen */}
-              <div className="rounded-2xl border-2 border-emerald-600 bg-emerald-50 px-4 py-5 text-center">
+              <div className="rounded-2xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3.5 text-center">
                 <div className="text-xs font-black tracking-wider text-emerald-800">
                   お釣り（お客さまへお渡し）
                 </div>
                 {store.lastCompletedSale.changeAmount === 0 ? (
-                  <div className="mt-1 text-4xl font-black text-emerald-700">
+                  <div className="mt-1 text-3xl font-black text-emerald-700">
                     ちょうどです
-                    <span className="mt-1 block text-sm font-bold text-emerald-800">
+                    <span className="mt-0.5 block text-xs font-bold text-emerald-800">
                       （お釣り ¥0）
                     </span>
                   </div>
                 ) : (
                   <>
-                    <div className="tabular-nums mt-1 text-6xl font-black tracking-tight text-emerald-700">
+                    <div className="tabular-nums mt-0.5 text-5xl font-black tracking-tight text-emerald-700">
                       ¥{store.lastCompletedSale.changeAmount.toLocaleString()}
                     </div>
                     {changeBreakdown.length > 0 && (
-                      <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+                      <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">
                         {changeBreakdown.map((b) => (
                           <span
                             key={b.label}
-                            className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-black text-emerald-950"
+                            className="rounded-md border border-emerald-300 bg-white px-2.5 py-0.5 text-xs font-black text-emerald-950"
                           >
                             {b.label} × {b.count}
                           </span>
@@ -1361,14 +1398,14 @@ export function RegisterView({
                 )}
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-2 text-center text-xs">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 py-2">
+              <div className="mt-2.5 grid grid-cols-2 gap-2 text-center text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 py-1.5">
                   <div className="text-slate-500">合計金額</div>
                   <div className="tabular-nums text-base font-black text-slate-900">
                     ¥{store.lastCompletedSale.totalAmount.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 py-2">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 py-1.5">
                   <div className="text-slate-500">お預かり</div>
                   <div className="tabular-nums text-base font-black text-slate-900">
                     ¥{store.lastCompletedSale.receivedAmount.toLocaleString()}
@@ -1376,7 +1413,7 @@ export function RegisterView({
                 </div>
               </div>
 
-              <div className="mt-3 max-h-28 space-y-1 overflow-y-auto border-y border-dashed border-slate-300 py-2 text-xs">
+              <div className="mt-2.5 max-h-24 space-y-1 overflow-y-auto border-y border-dashed border-slate-300 py-1.5 text-xs">
                 {store.lastCompletedSale.items.map((i, idx) => (
                   <div
                     key={`${i.productId}-${idx}`}
@@ -1393,27 +1430,28 @@ export function RegisterView({
               </div>
 
               {store.settings.cloudReceiptEnabled !== false && (
-                <div className="mt-3">
+                <div className="mt-2.5">
                   <CloudReceiptQr
                     sale={store.lastCompletedSale}
                     bazaarName={store.settings.bazaarName}
                     subtitle={store.settings.subtitle}
-                    size={176}
+                    size={132}
                     compact
                   />
                 </div>
               )}
+            </div>
 
-              <p className="mt-2.5 text-center text-[11px] font-bold text-slate-500">
-                お釣り渡し間違い防止のため、下のボタンを押すまで次のバーコード読取を停止しています
+            <div className="shrink-0 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+              <p className="mb-2 text-center text-[11px] font-bold text-slate-500">
+                下のボタンを押すと、商品の読み取りを再開します。
               </p>
-
               <button
                 type="button"
                 onClick={() => store.dismissCompletedSale()}
-                className="mt-3 w-full rounded-xl bg-slate-900 py-4 text-base font-black text-white shadow hover:bg-slate-800"
+                className="w-full rounded-xl bg-slate-900 py-3.5 text-base font-black text-white shadow hover:bg-slate-800"
               >
-                お釣り渡し完了・次のお客さまへ
+                {store.lastCompletedSale.changeAmount > 0 ? 'お釣りを渡しました・次のお客様へ' : '次のお客様へ'}
               </button>
             </div>
           </div>

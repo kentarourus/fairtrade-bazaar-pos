@@ -336,7 +336,7 @@ export function ScannerView({
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-white">
       {/* Handheld Terminal Top Bar */}
-      <header className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2.5">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -349,10 +349,10 @@ export function ScannerView({
           <div>
             <div className="flex items-center gap-1.5 text-sm font-black">
               <ScanBarcode className="h-4 w-4 text-emerald-400" />
-              <span>ハンドスキャナー端末</span>
+              <span>スキャナー</span>
             </div>
-            <div className="font-mono text-[11px] text-slate-400">
-              {activeRoom ? `CODE: ${activeRoom}` : 'UNPAIRED'}
+            <div className="max-w-24 truncate text-xs text-slate-300 sm:max-w-64">
+              {activeRoom ? `親機 ${activeRoom}` : '未接続'}
               {hostSummary ? ` / ${hostSummary.bazaarName}` : ''}
             </div>
           </div>
@@ -375,9 +375,9 @@ export function ScannerView({
             )}
             {status === 'connected'
               ? transport === 'local'
-                ? '接続済(同一PC)'
+                ? '同じ端末で接続'
                 : transport === 'peer'
-                ? '接続済(P2P)'
+                ? '直接接続中'
                 : '接続済(暗号化)'
               : status === 'reconnecting'
               ? '再接続中'
@@ -396,7 +396,7 @@ export function ScannerView({
               onToggleSound();
             }}
             className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
-            title={soundEnabled ? '効果音ON' : '効果音OFF'}
+            aria-label="効果音" aria-pressed={soundEnabled} title={soundEnabled ? '効果音ON' : '効果音OFF'}
           >
             {soundEnabled ? (
               <Volume2 className="h-4 w-4 text-emerald-400" />
@@ -633,7 +633,7 @@ export function ScannerView({
               <div className="rounded-xl border-2 border-emerald-500/70 bg-emerald-950/70 p-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-bold text-emerald-300">最後に読み取った商品</div>
+                    <div className="text-xs font-bold text-emerald-300">直前の商品</div>
                     <div className="truncate text-base font-black text-white">
                       {lastAddedItem.productName}
                     </div>

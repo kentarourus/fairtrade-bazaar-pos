@@ -47,17 +47,15 @@ export function CloudReceiptQr({
       if (active) setQrModuleCount(0);
     }
 
-    QRCode.toString(receiptUrl, {
-      type: 'svg',
+    QRCode.toDataURL(receiptUrl, {
       margin: 4,
+      scale: customerDisplay ? 10 : 8,
       errorCorrectionLevel: ecLevel,
       color: { dark: '#000000', light: '#ffffff' },
     })
-      .then((svg) => {
+      .then((dataUrl) => {
         if (active) {
-          // 低DPI液晶(Chromebook等)でのサブピクセルにじみを防ぐ crispEdges 指定
-          const crispSvg = svg.replace('<svg ', '<svg shape-rendering="crispEdges" ');
-          setQrDataUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(crispSvg)}`);
+          setQrDataUrl(dataUrl);
         }
       })
       .catch(() => {
@@ -66,15 +64,16 @@ export function CloudReceiptQr({
     return () => {
       active = false;
     };
-  }, [receiptUrl, ecLevel]);
+  }, [receiptUrl, ecLevel, customerDisplay]);
 
   // 1モジュールが整数ピクセルになるよう表示サイズをスナップ（Chromebook等の1x画面でのぼやけ防止）
   const snappedSize = useMemo(() => {
     if (!qrModuleCount) return size;
+    if (compact) return size;
     const minPxPerModule = customerDisplay ? 5 : 4;
     const targetPxPerModule = Math.max(minPxPerModule, Math.round(size / qrModuleCount));
     return targetPxPerModule * qrModuleCount;
-  }, [qrModuleCount, size, customerDisplay]);
+  }, [qrModuleCount, size, customerDisplay, compact]);
 
   const handleCopy = async () => {
     try {

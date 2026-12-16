@@ -109,6 +109,9 @@ export function SessionGateView({
     getSheetWriteKey(store.settings.spreadsheet.webAppUrl)
   );
   const [showGasHelp, setShowGasHelp] = useState(false);
+  const [showSheetSetup, setShowSheetSetup] = useState(
+    () => Boolean(store.settings.spreadsheet.webAppUrl)
+  );
   const [gasCopied, setGasCopied] = useState(false);
   const [sheetPingMsg, setSheetPingMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [sheetTesting, setSheetTesting] = useState(false);
@@ -467,11 +470,11 @@ export function SessionGateView({
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                   <ShieldCheck className="h-3 w-3" />
-                  1プロジェクト専用
+                  端末設定
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
-                全57商品（公式写真付）と連携スプレッドシート（{store.settings.spreadsheet.spreadsheetTitle || PROJECT_CONFIG.spreadsheetTitle}）を全端末で共有します
+              <p className="text-sm text-slate-300">
+                最初の1台で親機を設定し、ほかの端末は「子機で参加」を選びます。
               </p>
             </div>
           </div>
@@ -536,12 +539,12 @@ export function SessionGateView({
                   value={unlockPass}
                   onChange={(e) => setUnlockPass(e.target.value)}
                   placeholder="パスワードを入力"
-                  className="w-full rounded-xl border-2 border-slate-300 bg-slate-50 px-3.5 py-3 pr-10 text-sm font-bold text-slate-900 outline-none focus:border-emerald-700 focus:bg-white"
+                  className="w-full rounded-xl border-2 border-slate-300 bg-slate-50 px-3.5 py-3 pr-12 text-sm font-bold text-slate-900 outline-none focus:border-emerald-700 focus:bg-white"
                 />
                 <button
                   type="button"
                   onClick={() => setShowUnlockPass((v) => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  className="absolute right-0 top-1/2 grid size-11 -translate-y-1/2 place-items-center text-slate-400 hover:text-slate-700"
                   aria-label="パスワード表示切替"
                 >
                   {showUnlockPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -605,26 +608,26 @@ export function SessionGateView({
                   setJoinBusy(false);
                   setTab('start');
                 }}
-                className={`flex items-center justify-center gap-2 border-b-2 px-4 py-3.5 transition ${
+                className={`flex items-center justify-center gap-1 border-b-2 px-1 py-3.5 sm:px-4 transition ${
                   tab === 'start'
                     ? 'border-slate-900 bg-white text-slate-900'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <Lock className="h-4 w-4 text-emerald-700" />
-                <span>初期設定・ログイン（親機）</span>
+                <span>親機を設定・ログイン</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTab('join')}
-                className={`flex items-center justify-center gap-2 border-b-2 px-4 py-3.5 transition ${
+                className={`flex items-center justify-center gap-1 border-b-2 px-1 py-3.5 sm:px-4 transition ${
                   tab === 'join'
                     ? 'border-slate-900 bg-white text-slate-900'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <Wifi className="h-4 w-4 text-sky-700" />
-                <span>スマホ・Chromebookで参加</span>
+                <span>子機で参加</span>
               </button>
             </div>
 
@@ -638,20 +641,22 @@ export function SessionGateView({
                 )}
 
                 {/* Step 1: 4-Digit Code, Bazaar Name, Register ID */}
-                <div className="grid gap-4 sm:grid-cols-12">
+                <div className="grid items-end gap-4 sm:grid-cols-12">
                   <div className="sm:col-span-4">
-                    <label className="flex items-center justify-between text-xs font-black text-slate-700">
-                      <span>1. 4桁コード（端末連携用）</span>
+                    <div className="flex items-center justify-between text-xs font-black text-slate-700">
+                      <label htmlFor="start-code4">1. 4桁コード（端末連携用）</label>
                       <button
                         type="button"
+                        aria-label="4桁コードをランダム生成"
                         onClick={() => setStartCode4(generatePin4())}
                         className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline"
                       >
                         <RefreshCw className="h-3 w-3" />
                         生成
                       </button>
-                    </label>
+                    </div>
                     <input
+                      id="start-code4"
                       type="text"
                       inputMode="numeric"
                       maxLength={4}
@@ -659,30 +664,32 @@ export function SessionGateView({
                       value={startCode4}
                       onChange={(e) => setStartCode4(normalizePin4(e.target.value))}
                       placeholder="0000"
-                      className="mt-1.5 w-full rounded-xl border-2 border-slate-300 bg-slate-50 px-3 py-2.5 text-center font-mono text-2xl font-black tracking-[0.3em] text-slate-900 outline-none focus:border-slate-900 focus:bg-white"
+                      className="mt-1.5 h-12 w-full rounded-xl border-2 border-slate-300 bg-slate-50 px-3 text-center font-mono text-xl font-black tracking-[0.3em] text-slate-900 outline-none focus:border-slate-900 focus:bg-white"
                     />
                   </div>
 
                   <div className="sm:col-span-5">
-                    <label className="text-xs font-black text-slate-700">バザー名</label>
+                    <label htmlFor="start-bazaar-name" className="block text-xs font-black text-slate-700">バザー名</label>
                     <input
+                      id="start-bazaar-name"
                       type="text"
                       value={bazaarNameDraft}
                       onChange={(e) => setBazaarNameDraft(e.target.value)}
                       placeholder="例: 2026年 国際理解フェアトレードバザー"
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-3 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
+                      className="mt-1.5 h-12 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-900 outline-none focus:border-slate-900"
                     />
                   </div>
 
                   <div className="sm:col-span-3">
-                    <label className="text-xs font-black text-slate-700">レジ番号</label>
+                    <label htmlFor="start-register-id" className="block text-xs font-black text-slate-700">レジ番号</label>
                     <input
+                      id="start-register-id"
                       type="text"
                       maxLength={6}
                       value={registerIdDraft}
                       onChange={(e) => setRegisterIdDraft(e.target.value.toUpperCase())}
                       placeholder="R1"
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-3 font-mono text-sm font-black text-slate-900 outline-none focus:border-slate-900"
+                      className="mt-1.5 h-12 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm font-black text-slate-900 outline-none focus:border-slate-900"
                     />
                   </div>
                 </div>
@@ -754,14 +761,30 @@ export function SessionGateView({
                   </div>
                 </div>
 
-                {/* Step 3: Single Linked Google Spreadsheet */}
-                <div className="rounded-xl border border-emerald-300 bg-emerald-50/50 p-4">
+                {/* Step 3: Single Linked Google Spreadsheet (Collapsible optional detail so login button stays above fold) */}
+                <div className="rounded-xl border border-emerald-300 bg-emerald-50/50 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="inline-flex items-center gap-2 text-xs font-black text-emerald-950">
                       <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
-                      3. 連携するGoogleスプレッドシート（1つにリンク）
+                      <span>3. Googleスプレッドシート連携（任意・後から変更可）</span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowSheetSetup((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-700 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-50"
+                    >
+                      {showSheetSetup ? '詳細を閉じる' : 'シート・GAS URLを設定'}
+                    </button>
+                  </div>
+                  {!showSheetSetup && (
+                    <p className="mt-1.5 text-[11px] text-slate-600">
+                      内蔵の2026バザー商品57件ですぐ開始できます（既定シート：{PROJECT_CONFIG.spreadsheetTitle}／リアルタイム同期は「管理画面 → 同期」からも設定可）。
+                    </p>
+                  )}
+
+                  {showSheetSetup && (
+                  <div className="mt-3 space-y-2.5 border-t border-emerald-200 pt-3">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                       <a
                         href={templateDownloadUrl}
                         download="fairtrade-bazaar-pos-template.xlsx"
@@ -779,9 +802,6 @@ export function SessionGateView({
                         {gasCopied ? 'コピー済' : 'GASコピー'}
                       </button>
                     </div>
-                  </div>
-
-                  <div className="mt-3 space-y-2.5">
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="text-[11px] font-bold text-slate-700">
@@ -851,7 +871,7 @@ export function SessionGateView({
                     </div>
 
                     <p className="text-[11px] text-slate-600">
-                      ※ URL未入力でも内蔵の2026バザー商品57件ですぐ開始でき、後から「管理 → スプレッドシート連携」で紐付けできます。
+                      ※ URL未入力でも内蔵の2026バザー商品57件ですぐ開始でき、後から「管理画面 → 同期」で紐付けできます。
                     </p>
 
                     {sheetPingMsg && (
@@ -900,6 +920,7 @@ export function SessionGateView({
                       </ol>
                     )}
                   </div>
+                  )}
                 </div>
 
                 {/* Primary CTA -> Straight to Home */}
@@ -1059,7 +1080,7 @@ export function SessionGateView({
                             {
                               id: 'customer',
                               label: 'お客さん画面',
-                              sub: 'Chromebook・表示専用',
+                              sub: 'Chromebook・iPad',
                               icon: Monitor,
                             },
                             {

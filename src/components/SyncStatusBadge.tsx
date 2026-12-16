@@ -55,7 +55,7 @@ export function SyncStatusBadge({
     dot = 'bg-red-200';
     label = pendingCount > 0 ? `接続エラー(未送信${pendingCount})` : '接続エラー';
     Icon = AlertTriangle;
-  } else if (state === 'pending' || pendingCount > 0) {
+  } else if (state !== 'local_only' && (state === 'pending' || pendingCount > 0)) {
     tone = 'bg-amber-600 text-white border-amber-400';
     dot = 'bg-amber-200';
     label = `未送信 ${pendingCount}件`;

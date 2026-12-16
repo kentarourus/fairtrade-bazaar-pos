@@ -365,7 +365,7 @@ export function DashboardView({
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
+      <header className="sm:sticky sm:top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
             <button
@@ -380,7 +380,7 @@ export function DashboardView({
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-emerald-400" />
               <h1 className="text-sm font-black tracking-tight sm:text-base">
-                販売状況ライブモニター
+                販売状況
               </h1>
               <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
@@ -394,7 +394,7 @@ export function DashboardView({
             <div className="inline-flex rounded-lg bg-slate-800 p-0.5 text-xs font-bold">
               <button
                 type="button"
-                onClick={() => setSourceMode('local')}
+                aria-pressed={sourceMode === 'local'} onClick={() => setSourceMode('local')}
                 className={`rounded-md px-2.5 py-1 transition ${
                   sourceMode === 'local'
                     ? 'bg-emerald-600 text-white'
@@ -405,6 +405,7 @@ export function DashboardView({
               </button>
               <button
                 type="button"
+                aria-pressed={sourceMode === 'sheet'}
                 onClick={() => {
                   if (!hasSheetUrl) {
                     if (!readOnlyTerminal) onGoAdminSheetSetup();

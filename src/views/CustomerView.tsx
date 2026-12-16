@@ -291,7 +291,7 @@ export function CustomerView({
               メニューへ
             </button>
             <span className="rounded bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-900">
-              カスタマーディスプレイ
+              表示専用
             </span>
           </div>
 
@@ -299,7 +299,7 @@ export function CustomerView({
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900 text-white">
               <Monitor className="h-6 w-6 text-emerald-400" />
             </div>
-            <h1 className="mt-3 text-xl font-black text-slate-900">お客さん向け表示画面を接続</h1>
+            <h1 className="mt-3 text-xl font-black text-slate-900">お客様用画面を接続</h1>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
               親機レジに表示された4桁の数字コードを入力すると、お買い上げ金額と商品のフェアトレード情報が自動連動します。
             </p>
@@ -463,7 +463,7 @@ export function CustomerView({
   return (
     <div className="relative flex min-h-screen flex-col bg-slate-100 text-slate-900">
       {/* Crisp Store Display Header */}
-      <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3 text-white">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 sm:px-5 py-3 text-white">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600 text-white">
             <Globe2 className="h-5 w-5" />
@@ -472,7 +472,7 @@ export function CustomerView({
             <h1 className="text-lg font-black tracking-tight sm:text-xl">
               {displayState.bazaarName}
             </h1>
-            <p className="text-xs text-slate-300">{displayState.subtitle}</p>
+            <p className="hidden text-xs text-slate-300 sm:block">{displayState.subtitle}</p>
           </div>
         </div>
 
@@ -514,7 +514,7 @@ export function CustomerView({
             type="button"
             onClick={handleRequestHome}
             className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
-            title={requirePasswordToExit ? '担当者メニュー（パスワード保護）' : 'メニューへ戻る'}
+            aria-label="メニューへ戻る" title={requirePasswordToExit ? '担当者メニュー（パスワード保護）' : 'メニューへ戻る'}
           >
             <Home className="h-4 w-4" />
           </button>
