@@ -593,6 +593,11 @@ export async function dbPutCashCount(record: CashCountRecord, workspaceId?: stri
   await db.put('cashCounts', record);
 }
 
+export async function dbClearCashCounts(workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.clear('cashCounts');
+}
+
 // ============================================================
 // Audit Logs (操作履歴)
 // ============================================================
@@ -606,6 +611,11 @@ export async function dbGetAllAuditLogs(workspaceId?: string): Promise<AuditLogE
 export async function dbAppendAuditLog(entry: AuditLogEntry, workspaceId?: string): Promise<void> {
   const db = await getDb(workspaceId);
   await db.put('auditLogs', entry);
+}
+
+export async function dbClearAuditLogs(workspaceId?: string): Promise<void> {
+  const db = await getDb(workspaceId);
+  await db.clear('auditLogs');
 }
 
 // ============================================================

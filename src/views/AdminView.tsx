@@ -237,6 +237,14 @@ export function AdminView({
   // Item 17: New operator input
   const [newOperatorDraft, setNewOperatorDraft] = useState('');
 
+  // Complete transaction reset confirmation modal
+  const [resetTxModalOpen, setResetTxModalOpen] = useState(false);
+  const [resetTxRestoreStock, setResetTxRestoreStock] = useState(true);
+  const [resetTxClearCashLogs, setResetTxClearCashLogs] = useState(true);
+  const [resetTxSyncSheet, setResetTxSyncSheet] = useState(true);
+  const [resetTxConfirmText, setResetTxConfirmText] = useState('');
+  const [resetTxBusy, setResetTxBusy] = useState(false);
+
   // Settings & Sheets drafts
   const [settingsDraft, setSettingsDraft] = useState(store.settings);
   const [sheetKeyDraft, setSheetKeyDraft] = useState(() =>
@@ -1676,15 +1684,31 @@ export function AdminView({
 
             {/* Transaction History */}
             <div className="overflow-hidden rounded-xl border border-slate-300 bg-white">
-              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
-                <h3 className="text-xs font-black tracking-wide text-slate-700">
-                  取引履歴（全{store.sales.length}件）
-                </h3>
-                {salesStats.cancelledCount > 0 && (
-                  <span className="text-xs text-slate-500">
-                    取消済 {salesStats.cancelledCount}件を含む
-                  </span>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-black tracking-wide text-slate-700">
+                    取引履歴（全{store.sales.length}件）
+                  </h3>
+                  {salesStats.cancelledCount > 0 && (
+                    <span className="text-xs text-slate-500">
+                      取消済 {salesStats.cancelledCount}件を含む
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetTxConfirmText('');
+                    setResetTxRestoreStock(true);
+                    setResetTxClearCashLogs(true);
+                    setResetTxSyncSheet(true);
+                    setResetTxModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-black text-red-700 hover:bg-red-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  現在の取引状況を完全削除
+                </button>
               </div>
 
               {store.sales.length === 0 ? (
@@ -2592,15 +2616,29 @@ export function AdminView({
                 />
                 <button
                   type="button"
+                  onClick={() => {
+                    setResetTxConfirmText('');
+                    setResetTxRestoreStock(true);
+                    setResetTxClearCashLogs(true);
+                    setResetTxSyncSheet(true);
+                    setResetTxModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-600 px-3.5 py-2 text-xs font-black text-white hover:bg-red-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  現在の取引状況を完全削除
+                </button>
+                <button
+                  type="button"
                   onClick={async () => {
-                    if (window.confirm('売上履歴だけをすべて消去しますか？（商品は残ります）')) {
+                    if (window.confirm('売上履歴だけをすべて消去しますか？（在庫やレジ締め履歴は残ります）')) {
                       await store.clearAllSales();
-                      showToast('売上履歴をリセットしました');
+                      showToast('売上履歴のみをリセットしました');
                     }
                   }}
                   className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
                 >
-                  テスト売上リセット
+                  売上履歴のみ消去
                 </button>
                 <button
                   type="button"
@@ -3649,6 +3687,129 @@ export function AdminView({
                 subtitle={store.settings.subtitle}
                 size={200}
               />
+            </div>
+          </div>
+        </div>
+      )}
+      {resetTxModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+          onClick={() => !resetTxBusy && setResetTxModalOpen(false)}
+        >
+          <div
+            className="animate-pop-in w-full max-w-md overflow-hidden rounded-2xl border-2 border-red-600 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-red-700 px-4 py-3 text-white">
+              <div className="flex items-center gap-2">
+                <Trash2 className="h-4 w-4" />
+                <span className="text-sm font-black">現在の取引状況を完全に削除</span>
+              </div>
+              <button
+                type="button"
+                disabled={resetTxBusy}
+                onClick={() => setResetTxModalOpen(false)}
+                className="rounded-lg p-1 text-red-100 hover:bg-red-800 hover:text-white"
+                aria-label="閉じる"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-4 p-5">
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs leading-relaxed text-red-950">
+                売上履歴（<strong>{store.sales.length}件</strong>）・会計中カート・伝票番号カウンタ・未送信キュー（
+                <strong>{store.pendingOutboxCount}件</strong>）を完全に消去します。
+                <br />
+                ※ 商品マスタ・登録済みJANコード・商品写真・設定はそのまま残ります。
+              </div>
+
+              <div className="space-y-2 text-xs font-bold text-slate-800">
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <input
+                    type="checkbox"
+                    checked={resetTxRestoreStock}
+                    onChange={(e) => setResetTxRestoreStock(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-red-600"
+                  />
+                  <span>全商品の残り在庫を「初期在庫」へ戻す</span>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <input
+                    type="checkbox"
+                    checked={resetTxClearCashLogs}
+                    onChange={(e) => setResetTxClearCashLogs(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-red-600"
+                  />
+                  <span>
+                    レジ締め（現金点検）履歴（{store.cashCounts.length}件）・操作ログ（
+                    {store.auditLogs.length}件）も消去する
+                  </span>
+                </label>
+
+                {store.settings.spreadsheet.enabled && store.settings.spreadsheet.webAppUrl && (
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5">
+                    <input
+                      type="checkbox"
+                      checked={resetTxSyncSheet}
+                      onChange={(e) => setResetTxSyncSheet(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-emerald-700"
+                    />
+                    <span>連携中のGoogleスプレッドシートの売上履歴・残り在庫も空へ同期する</span>
+                  </label>
+                )}
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700">
+                  誤操作防止のため <code className="rounded bg-slate-200 px-1.5 py-0.5 text-red-700">削除</code> と入力してください
+                </label>
+                <input
+                  type="text"
+                  value={resetTxConfirmText}
+                  onChange={(e) => setResetTxConfirmText(e.target.value)}
+                  placeholder="削除"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-red-600"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={resetTxBusy}
+                  onClick={() => setResetTxModalOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={resetTxBusy || resetTxConfirmText.trim() !== '削除'}
+                  onClick={async () => {
+                    setResetTxBusy(true);
+                    try {
+                      const res = await store.resetAllTransactions({
+                        restoreStock: resetTxRestoreStock,
+                        clearCashAndLogs: resetTxClearCashLogs,
+                        syncToSheet: resetTxSyncSheet,
+                      });
+                      setResetTxModalOpen(false);
+                      showToast(
+                        res.sheetError
+                          ? `端末の取引状況を完全削除しました（シート同期注意: ${res.sheetError}）`
+                          : res.sheetSynced
+                          ? '端末とスプレッドシートの取引状況を完全削除しました'
+                          : '現在の取引状況を完全に削除しました'
+                      );
+                    } finally {
+                      setResetTxBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-red-600 px-4 py-2 text-xs font-black text-white hover:bg-red-700 disabled:opacity-40"
+                >
+                  {resetTxBusy ? '削除中...' : '取引状況を完全削除する'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

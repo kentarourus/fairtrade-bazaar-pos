@@ -30,6 +30,8 @@ import { PROJECT_CONFIG } from '../data/projectConfig';
 import {
   dbAppendAuditLog,
   dbCancelSaleAtomic,
+  dbClearAuditLogs,
+  dbClearCashCounts,
   dbClearOutbox,
   dbClearProducts,
   dbClearSales,
@@ -218,6 +220,11 @@ export interface PosStore {
   // Sales actions
   cancelSale: (saleId: string) => Promise<void>;
   clearAllSales: () => Promise<void>;
+  resetAllTransactions: (opts?: {
+    restoreStock?: boolean;
+    clearCashAndLogs?: boolean;
+    syncToSheet?: boolean;
+  }) => Promise<{ ok: boolean; sheetSynced: boolean; sheetError?: string }>;
 
   // Product actions
   saveProduct: (product: Product) => Promise<void>;
@@ -1444,6 +1451,76 @@ export function usePosStore(): PosStore {
     setLastCompletedSale(null);
   }, []);
 
+  const resetAllTransactions = useCallback(
+    async (opts?: {
+      restoreStock?: boolean;
+      clearCashAndLogs?: boolean;
+      syncToSheet?: boolean;
+    }): Promise<{ ok: boolean; sheetSynced: boolean; sheetError?: string }> => {
+      const wsId = workspaceIdRef.current;
+      const restoreStock = opts?.restoreStock !== false;
+      const clearCashAndLogs = opts?.clearCashAndLogs !== false;
+      const syncToSheet = opts?.syncToSheet !== false;
+
+      await dbClearSales(wsId);
+      await dbClearOutbox(wsId);
+      await dbSetMeta('receiptSeq', 0, wsId);
+
+      if (clearCashAndLogs) {
+        await Promise.all([dbClearCashCounts(wsId), dbClearAuditLogs(wsId)]);
+      }
+
+      let restoredProducts: Product[] | null = null;
+      if (restoreStock && productsRef.current.length > 0) {
+        const now = Date.now();
+        restoredProducts = sortProducts(
+          productsRef.current.map((p) => ({
+            ...p,
+            stock: Math.max(0, p.initialStock ?? p.stock),
+            updatedAt: now,
+          }))
+        );
+        await dbPutProducts(restoredProducts, false, wsId);
+      }
+
+      salesRef.current = [];
+      outboxRef.current = [];
+      cartRef.current = [];
+      lastCompletedSaleRef.current = null;
+      if (restoredProducts) {
+        productsRef.current = restoredProducts;
+      }
+
+      setSales([]);
+      setOutbox([]);
+      setCart([]);
+      setSpotlightProduct(null);
+      setLastCompletedSale(null);
+      setLastFeedback(null);
+      setOversoldWarnings([]);
+      setSyncConflicts([]);
+      if (clearCashAndLogs) {
+        setCashCounts([]);
+        setAuditLogs([]);
+      }
+      if (restoredProducts) {
+        setProducts(restoredProducts);
+      }
+
+      let sheetSynced = false;
+      let sheetError: string | undefined;
+      if (syncToSheet && isSheetWriteActive()) {
+        const res = await syncAllToSheet();
+        sheetSynced = res.ok;
+        if (!res.ok) sheetError = res.error;
+      }
+
+      refreshSyncBadge();
+      return { ok: true, sheetSynced, sheetError };
+    },
+    [refreshSyncBadge, syncAllToSheet]
+  );
+
   const saveProduct = useCallback(
     async (product: Product) => {
       const prev = productsRef.current.find((p) => p.id === product.id);
@@ -2561,6 +2638,7 @@ export function usePosStore(): PosStore {
     completeSale,
     cancelSale,
     clearAllSales,
+    resetAllTransactions,
     saveProduct,
     deleteProduct,
     adjustStock,

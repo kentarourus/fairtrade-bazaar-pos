@@ -730,3 +730,71 @@ it('13. クラウドレシートv2コンパクトQRと端末連携QRをzxing-was
     expect(results[0].text).toBe(targetUrl);
   }
 });
+
+it('14. resetAllTransactions で売上・カート・現金点検・ログを完全削除し、初期在庫と登録済みJANを保持する', async () => {
+  const root = createRoot(document.createElement('div'));
+  let store: ReturnType<typeof usePosStore> | null = null;
+  function Harness() {
+    store = usePosStore();
+    return null;
+  }
+  root.render(createElement(Harness));
+  try {
+    await vi.waitFor(() => expect(store?.loaded).toBe(true));
+    const milk = store!.products.find((p) => p.productCode === '078751')!;
+    const origInitialStock = milk.initialStock;
+    const stockBeforeSale = milk.stock;
+
+    // Register a custom JAN and complete a sale so stock decrements
+    await store!.saveProduct({ ...milk, jan: '4524295001116', updatedAt: Date.now() });
+    await vi.waitFor(() =>
+      expect(store!.products.find((p) => p.id === milk.id)?.jan).toBe('4524295001116')
+    );
+    store!.addProductById(milk.id, { playSound: false, quantity: 2 });
+    await vi.waitFor(() => expect(store!.cart).toHaveLength(1));
+    await store!.completeSale(2000);
+    await vi.waitFor(() => expect(store!.sales).toHaveLength(1));
+    expect(store!.products.find((p) => p.id === milk.id)?.stock).toBe(stockBeforeSale - 2);
+
+    // Put another item into cart and record a cash count
+    store!.addProductById(milk.id, { playSound: false, quantity: 1 });
+    await store!.saveAndSendCashCount({
+      id: 'cc-test-1',
+      timestamp: Date.now(),
+      businessDate: '2026-12-16',
+      registerId: 'R1',
+      operatorName: '担当A',
+      denominations: {
+        yen1: 0, yen5: 0, yen10: 0, yen50: 0, yen100: 0, yen500: 0,
+        yen1000: 1, yen5000: 0, yen10000: 0,
+      },
+      countedTotal: 1000,
+      floatAmount: 0,
+      expectedCashSales: 1110,
+      discrepancy: -110,
+    });
+    await vi.waitFor(() => expect(store!.cashCounts).toHaveLength(1));
+
+    // Completely reset all transactions
+    const res = await store!.resetAllTransactions({
+      restoreStock: true,
+      clearCashAndLogs: true,
+      syncToSheet: false,
+    });
+    expect(res.ok).toBe(true);
+    await vi.waitFor(() => {
+      expect(store!.sales).toHaveLength(0);
+      expect(store!.products.find((p) => p.id === milk.id)?.stock).toBe(origInitialStock);
+    });
+    expect(store!.cart).toHaveLength(0);
+    expect(store!.cashCounts).toHaveLength(0);
+    expect(store!.auditLogs).toHaveLength(0);
+    expect(store!.lastCompletedSale).toBeNull();
+    // Product stock restored to initialStock & registered JAN preserved
+    const afterMilk = store!.products.find((p) => p.id === milk.id)!;
+    expect(afterMilk.stock).toBe(origInitialStock);
+    expect(afterMilk.jan).toBe('4524295001116');
+  } finally {
+    root.unmount();
+  }
+});
