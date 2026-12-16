@@ -28,7 +28,7 @@ OUT_DIR = ROOT / "public" / "product-images"
 MAX_SIZE = 1200
 MIN_SIZE = 640
 JPEG_QUALITY = 90
-USER_UPLOADED_CODES = {"39720", "43124", "43125", "14089", "14090"}
+USER_UPLOADED_CODES = {"39720", "43124", "43125", "14089", "14090", "39091", "06487", "39147"}
 
 PDF_SOURCES = {
     "2025winter": "https://shaplaneer.org/wp/wp-content/uploads/2025/11/craftlink_2025winter_catalogue.pdf",
