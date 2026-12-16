@@ -210,6 +210,7 @@ export function AdminView({
 }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>(prefillJan ? 'products' : initialTab);
   const [productCompanyFilter, setProductCompanyFilter] = useState<string>('すべて');
+  const [catalogQuery, setCatalogQuery] = useState('');
   const [productGroupFilter, setProductGroupFilter] = useState<string>('すべて');
   const [editingForm, setEditingForm] = useState<ProductFormState | null>(null);
   const [isNewProduct, setIsNewProduct] = useState<boolean>(false);
@@ -569,14 +570,16 @@ export function AdminView({
   }, [store.products, productCompanyFilter]);
 
   const filteredProductList = useMemo(() => {
-    const byCompany =
-      productCompanyFilter === 'すべて'
-        ? store.products
-        : store.products.filter((p) => (p.company || 'その他') === productCompanyFilter);
-    if (productGroupFilter === 'すべて') return byCompany;
-    if (productGroupFilter === 'JAN未登録のみ') return byCompany.filter((p) => !p.jan);
-    return byCompany.filter((p) => (p.group || 'その他') === productGroupFilter);
-  }, [store.products, productCompanyFilter, productGroupFilter]);
+    const normalize = (value: string) => value.normalize('NFKC').toLowerCase().trim();
+    const query = normalize(catalogQuery);
+    return store.products.filter(p => {
+      if (productCompanyFilter !== 'すべて' && (p.company || 'その他') !== productCompanyFilter) return false;
+      if (productGroupFilter === 'JAN未登録のみ') {
+        if (p.jan) return false;
+      } else if (productGroupFilter !== 'すべて' && (p.group || 'その他') !== productGroupFilter) return false;
+      return !query || normalize([p.name, p.variant, p.productCode, p.jan, p.company, p.group].join(' ')).includes(query);
+    });
+  }, [store.products, productCompanyFilter, productGroupFilter, catalogQuery]);
 
   const barcodeRegTargetProduct = useMemo(
     () => store.products.find((p) => p.id === barcodeRegTargetId) ?? null,
@@ -843,7 +846,7 @@ export function AdminView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="market market-admin min-h-screen">
       {/* System Top Bar */}
       <header className="no-print sm:sticky sm:top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
@@ -976,7 +979,7 @@ export function AdminView({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-black text-white hover:bg-slate-800"
                 >
                   <ScanBarcode className="h-4 w-4 text-emerald-400" />
-                  バーコード連続登録（未登録 {unregisteredJanCount}件）
+                  バーコード登録（未登録 {unregisteredJanCount}件）
                 </button>
                 <button
                   type="button"
@@ -992,7 +995,7 @@ export function AdminView({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  CSV一括登録（去年の商品表も対応）
+                  CSV一括登録
                 </button>
                 <input
                   ref={csvFileRef}
@@ -1024,11 +1027,22 @@ export function AdminView({
               </button>
             </div>
 
+            <div className="catalog-tools">
+              <input type="search" aria-label="商品検索" placeholder="商品名・品番・JANで検索"
+                value={catalogQuery} onChange={e => setCatalogQuery(e.target.value)}/>
+              <strong role="status">{filteredProductList.length} / {store.products.length} 商品</strong>
+              <button type="button" onClick={() => {
+                setCatalogQuery('');
+                setProductCompanyFilter('すべて');
+                setProductGroupFilter('すべて');
+              }}>条件をクリア</button>
+            </div>
             {/* Company Filter Strip (シャプラニール / People Tree) */}
             <div className="flex flex-wrap gap-1.5">
               {productCompanies.map((co) => (
                 <button
                   key={co.name}
+                  aria-pressed={productCompanyFilter === co.name}
                   type="button"
                   onClick={() => {
                     setProductCompanyFilter(co.name);
@@ -1061,6 +1075,7 @@ export function AdminView({
               {productGroups.map((g) => (
                 <button
                   key={g}
+                  aria-pressed={productGroupFilter === g}
                   type="button"
                   onClick={() => setProductGroupFilter(g)}
                   className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
@@ -1080,13 +1095,13 @@ export function AdminView({
                 <p className="mt-2 text-sm font-bold text-slate-600">商品がありません</p>
               </div>
             ) : (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="admin-products grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredProductList.map((p) => (
                   <div
                     key={p.id}
                     className="flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white"
                   >
-                    <div className="relative h-28 border-b border-slate-200 bg-white">
+                    <div className="admin-photo relative border-b border-slate-200">
                       {p.imageDataUrl ? (
                         <img
                           src={p.imageDataUrl}
@@ -1095,7 +1110,7 @@ export function AdminView({
                         />
                       ) : (
                         <div className="flex h-full items-center justify-center text-xs font-bold text-slate-400">
-                          NO IMAGE
+                          写真なし
                         </div>
                       )}
                       <div className="absolute left-2 top-2 flex gap-1">

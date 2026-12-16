@@ -47,10 +47,11 @@ export function App() {
 
 function PosApp() {
   const store = usePosStore();
-  const hostSync = useHostSync(store);
   const initial = readInitialRoute();
 
   const [mode, setMode] = useState<AppMode>(initial.mode);
+  // Child displays must not answer their own pairing requests as a second register.
+  const hostSync = useHostSync(store, mode === 'scanner' || mode === 'customer');
   const [linkedRoom, setLinkedRoom] = useState<string>(initial.room);
   const [linkedChannelId, setLinkedChannelId] = useState<string | undefined>(initial.channelId);
   const [prefillAdminJan, setPrefillAdminJan] = useState<string | undefined>(undefined);
@@ -278,6 +279,12 @@ function PosApp() {
   if (mode === 'register') {
     body = (
       <RegisterView
+        onLock={() => {
+          hostSync.setEnabled(false);
+          store.lockSession();
+          setLinkedRoom('');
+          setMode('home');
+        }}
         store={store}
         hostSync={hostSync}
         onGoHome={() => setMode('home')}

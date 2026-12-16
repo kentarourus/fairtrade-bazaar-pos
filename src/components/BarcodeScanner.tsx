@@ -18,6 +18,7 @@ import { unlockAudio } from '../utils/sound';
 interface BarcodeScannerProps {
   mode?: ScanTargetMode;
   active?: boolean;
+  paused?: boolean;
   cooldownMs?: number;
   onDetected: (code: string) => void;
   compact?: boolean;
@@ -28,12 +29,21 @@ interface BarcodeScannerProps {
 export function BarcodeScanner({
   mode = 'jan',
   active = true,
+  paused = false,
   cooldownMs = 1400,
   onDetected,
   compact = false,
   flashState = 'idle',
   overlayMessage,
 }: BarcodeScannerProps) {
+  // Pause decoding without tearing down the MediaStream or reopening permissions.
+  const pauseRef = useRef(paused);
+  const generation = useRef(0);
+  useEffect(() => {
+    pauseRef.current = paused;
+    generation.current++;
+    if (!paused && videoRef.current?.srcObject) void videoRef.current.play().catch(() => {});
+  }, [paused]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -146,7 +156,7 @@ export function BarcodeScanner({
         }
 
         const videoEl = videoRef.current;
-        if (!videoEl) return;
+        if (!videoEl || cancelled) return;
         videoEl.srcObject = stream;
         await videoEl.play();
         if (cancelled) return;
@@ -156,12 +166,15 @@ export function BarcodeScanner({
         let missingSince: number | null = null;
         const tick = async () => {
           if (cancelled) return;
-          if (!scanning && videoRef.current && canvasRef.current) {
+          if (!pauseRef.current && !document.hidden && !scanning && videoRef.current && canvasRef.current) {
             scanning = true;
             try {
+              const frameGeneration = generation.current;
               const code = await scanVideoFrame(videoRef.current, canvasRef.current, mode);
               if (cancelled) return;
-              if (code) {
+              if (frameGeneration !== generation.current || document.hidden) {
+                missingSince = null;
+              } else if (code) {
                 missingSince = null;
                 if (code !== lastScanRef.current) {
                   lastScanRef.current = code;
@@ -222,6 +235,14 @@ export function BarcodeScanner({
     }
   };
 
+  useEffect(() => {
+    if (paused && torchOn) {
+      const track = streamRef.current?.getVideoTracks()[0];
+      void track?.applyConstraints({ advanced: [{torch:false} as MediaTrackConstraintSet] })
+        .then(() => setTorchOn(false)).catch(() => {});
+    }
+  }, [paused, torchOn]);
+
   const switchCamera = () => {
     if (devices.length <= 1) return;
     const currentIdx = devices.findIndex((d) => d.deviceId === selectedDeviceId);
@@ -270,7 +291,7 @@ export function BarcodeScanner({
             <span className="absolute -bottom-1 -left-1 h-5 w-5 rounded-bl-lg border-b-4 border-l-4 border-amber-300" />
             <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-br-lg border-b-4 border-r-4 border-amber-300" />
 
-            {mode === 'jan' && (
+            {mode === 'jan' && !paused && (
               <div className="animate-scan-line h-0.5 w-[90%] rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]" />
             )}
           </div>
@@ -297,7 +318,7 @@ export function BarcodeScanner({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {torchSupported && (
+          {torchSupported && !paused && (
             <button
               type="button"
               onClick={toggleTorch}

@@ -1,9 +1,9 @@
+import { BazaarMark } from '../components/BazaarDesign';
 import { useState } from 'react';
 import {
   Check,
   Copy,
   Download,
-  Globe2,
   HeartHandshake,
   Printer,
   Receipt,
@@ -54,13 +54,13 @@ export function CloudReceiptView({ receipt }: CloudReceiptViewProps) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 px-4 py-6 text-slate-900 sm:py-10">
+    <div className="market market-receipt min-h-screen px-4 py-6 text-slate-900 sm:py-10">
       <div className="mx-auto max-w-md">
         <article className="overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-lg">
           {/* Header */}
           <div className="bg-slate-900 px-5 py-5 text-center text-white">
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600">
-              <Globe2 className="h-6 w-6" />
+            <div className="flex justify-center">
+              <BazaarMark/>
             </div>
             <h1 className="mt-2.5 text-lg font-black tracking-tight">{receipt.bazaarName}</h1>
             {receipt.subtitle && (
@@ -68,7 +68,7 @@ export function CloudReceiptView({ receipt }: CloudReceiptViewProps) {
             )}
             <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-emerald-300">
               <Receipt className="h-3.5 w-3.5" />
-              お買い上げ明細（クラウドレシート）
+              電子レシート
             </div>
           </div>
 

@@ -8,7 +8,6 @@ import {
   Monitor,
   Package,
   QrCode,
-  ScanBarcode,
   ShieldCheck,
   ShoppingCart,
   Smartphone,
@@ -37,14 +36,11 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
   const pendingTotal = Math.max(store.pendingOutboxCount, store.unsyncedSalesCount);
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="market market-home min-h-screen">
       {/* System Top Bar */}
       <header className="border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 lg:flex-nowrap">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
-              <ScanBarcode className="h-5 w-5" />
-            </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="truncate text-lg font-black tracking-tight sm:text-xl">
@@ -66,7 +62,7 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs font-bold">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-bold">
             <SyncStatusBadge
               state={store.sheetSyncState}
               pendingCount={pendingTotal}
@@ -116,21 +112,21 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-4 sm:px-6">
         <section aria-labelledby="role-heading">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 id="role-heading" className="text-xl font-black">この端末の使い方</h2>
+            <h2 id="role-heading" className="text-xl font-black">端末を選ぶ</h2>
             <button type="button" onClick={() => onSelectMode('preopen')}
               className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-700 bg-white px-3 text-sm font-bold text-emerald-800 hover:bg-emerald-50">
               <ClipboardCheck className="size-5" /> 開店前チェック
             </button>
           </div>
           <div className="grid gap-3 md:grid-cols-2">
-            <div className="flex flex-col justify-center rounded-2xl bg-slate-900 p-5 text-white sm:p-6">
+            <div className="market-feature flex flex-col justify-center rounded-2xl bg-slate-900 p-4 text-white sm:p-5">
               <h3 className="flex items-center gap-3 text-xl font-black">
                 <ShoppingCart className="size-6 text-emerald-300" /> レジで会計
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                {hostSync.enabled ? '親機は稼働中です。接続を維持してレジに戻れます。' : 'スマホで商品を読み取る場合や、お客様用画面を使う場合は、先に親機を起動します。'}
+                {hostSync.enabled ? '親機は稼働中です。接続したまま会計を始められます。' : 'スマホで商品を読み取る場合や、お客様用画面を使う場合は、先に親機を起動します。'}
               </p>
-              <div className="mt-5 grid gap-2">
+              <div className="mt-3 grid gap-2">
                 <button type="button" onClick={() => onSelectMode('register', { autoStartHost: true })}
                   className="flex min-h-13 items-center justify-center gap-2 rounded-xl bg-emerald-300 px-3 font-black text-emerald-950 hover:bg-emerald-200">
                   <QrCode className="size-5" />{hostSync.enabled ? '親機レジを開く' : '親機としてレジを開く'}
@@ -146,11 +142,11 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
             </div>
             <div className="grid gap-3">
               {([
-                ['scanner', Smartphone, 'スマホでスキャン', 'バーコードを読み取り、親機に送信', 'bg-sky-100 text-sky-800'],
-                ['customer', Monitor, 'お客様用画面', 'Chromebook・iPadで明細やレシートQRを表示', 'bg-violet-100 text-violet-800'],
+                ['scanner', Smartphone, 'スマホでスキャン', 'バーコードを読み取り、親機に送信', 'bg-emerald-100 text-emerald-800'],
+                ['customer', Monitor, 'お客様用画面', 'Chromebook・iPadで明細やレシートQRを表示', 'bg-amber-100 text-amber-900'],
               ] as const).map(([mode, Icon, title, hint, color]) => (
                 <button key={mode} type="button" onClick={() => onSelectMode(mode)}
-                  className="flex items-center gap-3 rounded-2xl border border-slate-300 bg-white p-4 text-left shadow-xs hover:border-emerald-700 sm:p-5">
+                  className="flex items-center gap-3 rounded-2xl border border-slate-300 bg-white p-4 text-left shadow-xs hover:border-emerald-700 sm:p-4">
                   <span className={`grid size-12 shrink-0 place-items-center rounded-xl ${color}`}><Icon /></span>
                   <span className="flex-1"><span className="block text-lg font-black">{title}</span>
                     <span className="mt-1 block text-sm text-slate-600">{hint}</span></span>
@@ -161,7 +157,7 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
           </div>
         </section>
         <section>
-          <h2 className="mb-3 text-base font-black">売上と管理</h2>
+          <h2 className="mb-3 text-base font-black">売上・在庫の管理</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             {([
               ['dashboard', Activity, '販売状況', '売れ筋・目標達成率・活動報告書'],
@@ -178,7 +174,7 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
           </div>
         </section>
         {/* Live Operational Summary Strip */}
-        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <section className="market-stats grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-slate-300 bg-white px-4 py-3">
             <div className="text-xs font-bold text-slate-500">累計売上</div>
             <div className="tabular-nums mt-1 text-xl font-black sm:text-2xl text-slate-900">

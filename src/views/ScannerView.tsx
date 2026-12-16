@@ -1,3 +1,4 @@
+import { useScreenAwake } from '../hooks/useScreenAwake';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -86,6 +87,9 @@ export function ScannerView({
 
   const [status, setStatus] = useState<ClientStatus>('disconnected');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
+  const [manualPause, setManualPause] = useState(false);
+  const [paymentPaused, setPaymentPaused] = useState(false);
+  const awake = useScreenAwake(status === 'connected' || status === 'reconnecting');
   const [statusError, setStatusError] = useState<string | undefined>(undefined);
   const [pendingAckCount, setPendingAckCount] = useState<number>(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
@@ -163,6 +167,7 @@ export function ScannerView({
   }, []);
 
   useEffect(() => {
+    setPaymentPaused(false);
     if (!activeRoom) {
       clientRef.current?.disconnect();
       clientRef.current = null;
@@ -211,6 +216,11 @@ export function ScannerView({
           setHostSummary(info);
         },
         onCustomerState: (state: CustomerDisplayState) => {
+          setPaymentPaused(state.phase === 'completed' || state.tenderPreview !== undefined);
+          if (state.phase !== 'scanning') {
+            setLastAddedItem(null);
+            setScanQuantity(1);
+          }
           setHostSummary({
             bazaarName: state.bazaarName,
             totalAmount: state.totalAmount,
@@ -296,7 +306,7 @@ export function ScannerView({
 
   const handleJanDetected = useCallback((jan: string, overrideQty?: number) => {
     const clean = normalizeJan(jan);
-    if (!clean || !clientRef.current) return;
+    if (paymentPaused || !clean || !clientRef.current) return;
     unlockAudio();
     playScanCapture(soundRef.current);
     const qty = overrideQty ?? scanQuantityRef.current;
@@ -307,7 +317,7 @@ export function ScannerView({
       setFlashState('error');
       window.setTimeout(() => setFlashState('idle'), 500);
     }
-  }, []);
+  }, [paymentPaused]);
 
   const handleRepeatLast = () => {
     if (!lastAddedItem?.jan || !clientRef.current) return;
@@ -316,7 +326,7 @@ export function ScannerView({
   };
 
   const handleUndoLast = () => {
-    if (!lastAddedItem || !clientRef.current) return;
+    if (paymentPaused || !lastAddedItem || !clientRef.current) return;
     unlockAudio();
     clientRef.current.sendUndoScan({
       productId: lastAddedItem.productId,
@@ -334,7 +344,7 @@ export function ScannerView({
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-white">
+    <div className="market-reader flex min-h-screen flex-col bg-slate-950 text-white">
       {/* Handheld Terminal Top Bar */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2.5">
         <div className="flex items-center gap-2">
@@ -411,12 +421,12 @@ export function ScannerView({
         {!activeRoom ? (
           <div className="my-auto space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
             <div className="text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-sky-600 text-white">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-700 text-white">
                 <QrCode className="h-6 w-6" />
               </div>
-              <h2 className="mt-3 text-lg font-black">親機レジへ接続</h2>
+              <h2 className="mt-3 text-lg font-black">レジとつなぐ</h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                親機レジに表示された4桁の数字コードを入力するか、QRコードを読み取ってください。
+                親機の「端末連携」を開き、4桁のコードを入力するか、QRを読み取ってください。
               </p>
             </div>
 
@@ -499,7 +509,7 @@ export function ScannerView({
             {/* Host Register Live Totals Strip */}
             <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-4 py-3">
               <div>
-                <div className="text-[11px] font-bold text-slate-400">親機レジ 現在の合計</div>
+                <div className="text-[11px] font-bold text-slate-400">現在の合計</div>
                 <div className="tabular-nums mt-0.5 text-2xl font-black text-emerald-400">
                   ¥{(hostSummary?.totalAmount ?? 0).toLocaleString()}
                   <span className="ml-2 text-xs font-bold text-slate-300">
@@ -524,18 +534,19 @@ export function ScannerView({
             )}
 
             {statusError && (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-200">
+              <div className="rounded-xl border border-amber-500/40 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
                 {statusError}
               </div>
             )}
 
             {/* Item 10: Quantity Selector Bar before Scan */}
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
-              <span className="text-xs font-bold text-slate-300">次のスキャン数量</span>
+            <div className="reader-quantity flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
+              <span className="text-xs font-bold text-slate-300">次の数量</span>
               <div className="flex items-center gap-1.5">
                 {[1, 2, 3, 5].map((q) => (
                   <button
                     key={q}
+                    aria-pressed={scanQuantity === q}
                     type="button"
                     onClick={() => {
                       unlockAudio();
@@ -585,15 +596,30 @@ export function ScannerView({
               </div>
             )}
 
+            <div className="flex items-center justify-between gap-2">
+              <span role="status" className="text-sm font-bold text-emerald-900">
+                {paymentPaused ? '支払い中・自動停止' : manualPause ? 'カメラ待機中' : 'カメラ読取'}
+                {awake && <span className="block text-xs font-normal">画面の点灯を維持</span>}
+              </span>
+              <button type="button" aria-pressed={manualPause}
+                onClick={() => setManualPause(v => !v)}
+                className="min-h-11 rounded-xl bg-emerald-100 px-4 text-sm font-bold text-emerald-950">
+                {manualPause ? '読み取りを再開' : '読み取りを一時停止'}
+              </button>
+            </div>
             {/* Main JAN Camera Scanner */}
             {status === 'connected' || status === 'reconnecting' ? (
               <BarcodeScanner
                 mode="jan"
                 active
+                paused={manualPause || paymentPaused || status !== 'connected'}
                 cooldownMs={1400}
                 onDetected={(jan) => handleJanDetected(jan)}
                 flashState={flashState}
                 overlayMessage={
+                  paymentPaused ? '支払い中・読み取り一時停止' :
+                  manualPause ? '接続を保ったまま待機しています' :
+                  status !== 'connected' ? '再接続中・読み取り一時停止' :
                   scanQuantity > 1
                     ? `次の商品を「${scanQuantity}個まとめて」追加します`
                     : '商品のJANバーコードを横向きにかざしてください'
@@ -650,7 +676,7 @@ export function ScannerView({
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={status !== 'connected'}
+                    disabled={paymentPaused || status !== 'connected'}
                     onClick={handleRepeatLast}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-3 text-xs font-black text-white hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-40"
                   >
@@ -659,7 +685,7 @@ export function ScannerView({
                   </button>
                   <button
                     type="button"
-                    disabled={status !== 'connected'}
+                    disabled={paymentPaused || status !== 'connected'}
                     onClick={handleUndoLast}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 py-3 text-xs font-black text-slate-100 hover:bg-red-700 hover:border-red-500 active:scale-[0.98] disabled:opacity-40"
                   >
@@ -757,7 +783,7 @@ export function ScannerView({
                         <button
                           key={p.id}
                           type="button"
-                          disabled={status !== 'connected' || !codeToSend}
+                          disabled={paymentPaused || status !== 'connected' || !codeToSend}
                           onClick={() => {
                             if (codeToSend) handleJanDetected(codeToSend);
                           }}
@@ -807,7 +833,7 @@ export function ScannerView({
               />
               <button
                 type="submit"
-                disabled={status !== 'connected' || !manualJan.trim()}
+                disabled={paymentPaused || status !== 'connected' || !manualJan.trim()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-black text-white hover:bg-emerald-500 disabled:opacity-40"
               >
                 <Send className="h-4 w-4" />

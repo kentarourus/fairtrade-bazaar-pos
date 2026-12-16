@@ -17,7 +17,6 @@ import {
   Monitor,
   QrCode,
   RefreshCw,
-  ScanBarcode,
   ShieldCheck,
   ShoppingCart,
   Smartphone,
@@ -455,14 +454,11 @@ export function SessionGateView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="market market-entry min-h-screen">
       {/* System Top Bar */}
       <header className="border-b border-slate-800 bg-slate-900 text-white">
-        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 px-4 py-4">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-600 text-white">
-              <ScanBarcode className="h-5 w-5" />
-            </div>
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-black tracking-tight sm:text-lg">
@@ -473,8 +469,8 @@ export function SessionGateView({
                   端末設定
                 </span>
               </div>
-              <p className="text-sm text-slate-300">
-                最初の1台で親機を設定し、ほかの端末は「子機で参加」を選びます。
+              <p className="text-xs text-slate-300">
+                レジは「親機を設定」、スマホやお客様用画面は「子機で参加」を選びます。
               </p>
             </div>
           </div>
@@ -490,7 +486,7 @@ export function SessionGateView({
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl space-y-5 px-4 py-6">
+      <main className="entry-wrap min-w-0 space-y-5">
         {/* Direct Single-System Password Login Card */}
         {hasSavedSession && store.session && (
           <form
@@ -615,7 +611,7 @@ export function SessionGateView({
                 }`}
               >
                 <Lock className="h-4 w-4 text-emerald-700" />
-                <span>親機を設定・ログイン</span>
+                <span>親機を設定</span>
               </button>
               <button
                 type="button"
@@ -699,7 +695,7 @@ export function SessionGateView({
                   <div className="flex items-center justify-between">
                     <label className="flex items-center gap-1.5 text-xs font-black text-slate-800">
                       <KeyRound className="h-4 w-4 text-emerald-700" />
-                      2. ログイン・端末同期パスワード（必須・4文字以上）
+                      2. 共通パスワード（必須・4文字以上）
                     </label>
                     <button
                       type="button"
@@ -937,7 +933,7 @@ export function SessionGateView({
                   ) : (
                     <>
                       <CheckCircle2 className="h-5 w-5" />
-                      設定を保存してホーム画面へログイン
+                      設定を保存してホームへ
                     </>
                   )}
                 </button>

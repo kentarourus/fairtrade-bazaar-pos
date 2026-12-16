@@ -360,7 +360,7 @@ export function DashboardView({
   const pendingTotal = Math.max(store.pendingOutboxCount, store.unsyncedSalesCount);
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="market market-sales min-h-screen">
       {/* Top Bar */}
       <header className="sm:sticky sm:top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
@@ -500,7 +500,7 @@ export function DashboardView({
 
           <div className="flex flex-wrap items-center gap-2">
             <select
-              value={selectedDate}
+              aria-label="営業日" value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
               className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-800"
             >
@@ -513,7 +513,7 @@ export function DashboardView({
             </select>
 
             <select
-              value={companyFilter}
+              aria-label="仕入先" value={companyFilter}
               onChange={(e) => setCompanyFilter(e.target.value)}
               className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-800"
             >
@@ -534,7 +534,7 @@ export function DashboardView({
         )}
 
         {/* Item 18: Target Revenue Progress Bar + 4 Main KPI Cards */}
-        <section className="rounded-xl border border-slate-300 bg-white p-4">
+        <section className="market-target rounded-xl border border-slate-300 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Target className="h-4 w-4 text-emerald-700" />
@@ -557,9 +557,9 @@ export function DashboardView({
           </div>
         </section>
 
-        <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <section className="market-stats grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div className="rounded-xl bg-slate-900 p-4 text-white">
-            <div className="text-xs font-bold text-slate-400">売上合計 / 粗利</div>
+            <div className="text-xs font-bold text-slate-400">売上合計</div>
             <div className="tabular-nums mt-1 text-3xl font-black text-emerald-400">
               ¥{analytics.totalRevenue.toLocaleString()}
             </div>
@@ -570,7 +570,7 @@ export function DashboardView({
           </div>
 
           <div className="rounded-xl border border-slate-300 bg-white p-4">
-            <div className="text-xs font-bold text-slate-500">完了会計件数 / 客単価</div>
+            <div className="text-xs font-bold text-slate-500">会計件数</div>
             <div className="tabular-nums mt-1 text-3xl font-black text-slate-900">
               {analytics.completedCount}
               <span className="ml-1 text-sm font-bold text-slate-500">件</span>
@@ -581,7 +581,7 @@ export function DashboardView({
           </div>
 
           <div className="rounded-xl border border-slate-300 bg-white p-4">
-            <div className="text-xs font-bold text-slate-500">販売点数 / 消化率</div>
+            <div className="text-xs font-bold text-slate-500">販売点数・消化率</div>
             <div className="tabular-nums mt-1 flex items-baseline gap-2">
               <span className="text-3xl font-black text-slate-900">
                 {analytics.totalItemsSold}

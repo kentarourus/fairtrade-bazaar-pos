@@ -22,8 +22,9 @@ export interface HostSyncController {
  * Lifted host sync controller mounted at App level so switching to Admin,
  * Dashboard, or Home on the host device NEVER drops connected phones or Chromebook displays!
  */
-export function useHostSync(store: PosStore): HostSyncController {
-  const [enabled, setEnabledState] = useState(false);
+export function useHostSync(store: PosStore, clientOnly = false): HostSyncController {
+  const [hostRequested, setEnabledState] = useState(false);
+  const enabled = hostRequested && !clientOnly;
   const userStoppedRef = useRef(false);
   const [status, setStatus] = useState<HostStatus>('offline');
   const [error, setError] = useState<string | undefined>(undefined);
@@ -57,14 +58,14 @@ export function useHostSync(store: PosStore): HostSyncController {
   useEffect(() => {
     if (!store.sessionUnlocked) {
       userStoppedRef.current = false;
-      if (enabled) setEnabledState(false);
+      if (hostRequested) setEnabledState(false);
       return;
     }
     const role = store.session?.role;
-    if ((role === 'admin' || role === 'host') && !enabled && !userStoppedRef.current) {
+    if ((role === 'admin' || role === 'host') && !hostRequested && !userStoppedRef.current) {
       setEnabledState(true);
     }
-  }, [store.sessionUnlocked, store.session?.role, enabled]);
+  }, [store.sessionUnlocked, store.session?.role, hostRequested]);
 
   useEffect(() => {
     if (!enabled || !store.sessionUnlocked) {
@@ -78,6 +79,15 @@ export function useHostSync(store: PosStore): HostSyncController {
     }
 
     const activeSecret = getActiveSessionPassword();
+    // Reject late scans from older clients as well as scans already in transit.
+    const blockedFeedback = (jan: string): ScanFeedback | undefined => {
+      const state = customerStateRef.current;
+      if (state.tenderPreview === undefined && state.phase !== 'completed') return undefined;
+      return {
+        id: crypto.randomUUID(), jan, status: 'checkout_busy', timestamp: Date.now(),
+        message: '支払い中です。商品選択に戻ってから読み取ってください。',
+      };
+    };
     const host = new PosSyncHost(store.roomCode, {
       onStatusChange: (st, err) => {
         setStatus(st);
@@ -86,14 +96,14 @@ export function useHostSync(store: PosStore): HostSyncController {
       onDevicesChange: (list) => setDevices(list),
       onPendingApprovalsChange: (list) => setPendingApprovals(list),
       onRemoteScan: (jan, _reqId, deviceName, reply, quantity) => {
-        const fb = addProductByJanRef.current(jan, { playSound: true, quantity });
+        const fb = blockedFeedback(jan) ?? addProductByJanRef.current(jan, { playSound: true, quantity });
         triggerRemoteFlash(fb.status);
         setRecentRemoteScan(`${deviceName} から受信`);
         window.setTimeout(() => setRecentRemoteScan(null), 2200);
         reply(fb);
       },
       onRemoteUndo: (productId, jan, _reqId, deviceName, reply) => {
-        const fb = undoScannedProductRef.current({ productId, jan });
+        const fb = blockedFeedback(jan ?? '') ?? undoScannedProductRef.current({ productId, jan });
         triggerRemoteFlash(fb.status);
         setRecentRemoteScan(`${deviceName} が直前スキャン取消`);
         window.setTimeout(() => setRecentRemoteScan(null), 2200);

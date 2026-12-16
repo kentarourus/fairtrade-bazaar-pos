@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Eye,
-  Globe2,
+
   HeartHandshake,
   Home,
   KeyRound,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { CustomerDisplayState } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { BazaarMark, ProductPhoto, Hills, yen } from '../components/BazaarDesign';
 import { CloudReceiptQr } from '../components/CloudReceiptQr';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
 import {
@@ -458,39 +459,30 @@ export function CustomerView({
         }
       : null);
 
+  const tender = displayState.tenderPreview;
+  const balance = (tender ?? 0) - displayState.totalAmount;
   const isConnectionLost = !previewMode && status !== 'connected';
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-slate-100 text-slate-900">
+    <div className="pos-customer relative flex min-h-screen flex-col">
       {/* Crisp Store Display Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 sm:px-5 py-3 text-white">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600 text-white">
-            <Globe2 className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-black tracking-tight sm:text-xl">
-              {displayState.bazaarName}
-            </h1>
-            <p className="hidden text-xs text-slate-300 sm:block">{displayState.subtitle}</p>
-          </div>
-        </div>
-
+      <header className="pos-customer-head">
+        <h1><BazaarMark/>{displayState.bazaarName}</h1>
         <div className="flex items-center gap-2">
           <span
             className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold ${
               previewMode
-                ? 'bg-amber-500/20 text-amber-300'
+                ? 'bg-amber-100 text-amber-900'
                 : status === 'connected'
-                ? 'bg-emerald-500/20 text-emerald-300'
-                : 'bg-red-500/20 text-red-300'
+                ? 'bg-emerald-100 text-emerald-900'
+                : 'bg-red-100 text-red-900'
             }`}
           >
             {previewMode ? (
               'プレビュー'
             ) : status === 'connected' ? (
               <>
-                <Wifi className="h-3 w-3" /> レジ連動中
+                <Wifi className="h-3 w-3" /> レジ {displayState.registerId} 接続中
               </>
             ) : (
               <>
@@ -685,145 +677,30 @@ export function CustomerView({
 
       {/* PHASE 2: ACTIVE CHECKOUT (AUTO-SCROLL FULL RECEIPT + LATEST SCANNED SPOTLIGHT) */}
       {displayState.phase === 'scanning' && (
-        <main className="mx-auto grid w-full max-w-7xl flex-1 gap-4 p-4 sm:p-5 lg:grid-cols-12">
-          {/* Left: High-Contrast Receipt & Total Monitor */}
-          <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm lg:col-span-6">
-            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
-              <h2 className="text-base font-black text-slate-900">
-                お買い上げ明細（全{displayState.cart.length}品目）
-              </h2>
-              <span className="tabular-nums rounded-md bg-slate-900 px-3 py-1 text-sm font-black text-white">
-                計 {displayState.totalCount} 点
-              </span>
+        <main className="pos-display">
+          <section className="pos-panel">
+            <div className="pos-row spread"><h2>お買い上げ明細</h2><strong>{displayState.totalCount} 点</strong></div>
+            <div className="pos-items" ref={receiptScrollRef}>
+              {displayState.cart.map(item => <div className="pos-item" key={item.productId}>
+                <ProductPhoto item={item}/>
+                <div><strong>{item.name}</strong><small>{yen(item.price)}　×　{item.quantity} 点</small></div>
+                <b>{yen(item.price*item.quantity)}</b>
+              </div>)}
             </div>
-
-            <div
-              ref={receiptScrollRef}
-              className="max-h-[44vh] flex-1 divide-y divide-slate-200 overflow-y-auto px-5"
-            >
-              {displayState.cart.map((item) => {
-                const isLatest = spotlight && spotlight.id === item.productId;
-                return (
-                  <div
-                    key={item.productId}
-                    className={`flex items-center justify-between gap-3 py-3.5 transition ${
-                      isLatest ? '-mx-5 bg-emerald-50/80 px-5' : ''
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        {isLatest && (
-                          <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-black text-white">
-                            NEW
-                          </span>
-                        )}
-                        <div className="truncate text-base font-black text-slate-900 sm:text-lg">
-                          {item.name}
-                        </div>
-                      </div>
-                      <div className="mt-1 flex items-center gap-2 text-xs text-slate-600">
-                        <CountryTag
-                          countryCode={item.countryCode}
-                          countryName={item.countryName}
-                          size="xs"
-                        />
-                        <span className="tabular-nums font-semibold">
-                          ¥{item.price.toLocaleString()} × {item.quantity}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="tabular-nums text-2xl font-black text-slate-900">
-                      ¥{(item.price * item.quantity).toLocaleString()}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Huge High-Contrast Total Footer */}
-            <div className="border-t-2 border-slate-900 bg-slate-900 px-5 py-4 text-white">
-              <div className="flex items-baseline justify-between">
-                <span className="text-base font-bold text-slate-300">お支払い合計（税込）</span>
-                <span className="tabular-nums text-5xl font-black tracking-tight text-emerald-400 sm:text-6xl">
-                  ¥{displayState.totalAmount.toLocaleString()}
-                </span>
-              </div>
-              {displayState.impactMessageEnabled !== false &&
-                (displayState.impactTitle || displayState.impactMessage) && (
-                  <div className="mt-3 rounded-lg bg-white/10 px-3.5 py-2.5 text-sm">
-                    <div className="flex items-center gap-1.5 text-xs font-black text-emerald-300">
-                      <HeartHandshake className="h-4 w-4" />
-                      <span>{displayState.impactTitle}</span>
-                    </div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-slate-100 sm:text-sm">
-                      {displayState.impactMessage}
-                    </p>
-                  </div>
-                )}
-            </div>
+            <p>商品と点数をご確認ください</p>
           </section>
-
-          {/* Right: Current Scanned Product Information Card */}
-          <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm lg:col-span-6">
-            {spotlight ? (
-              <div key={spotlight.id} className="animate-pop-in flex flex-1 flex-col">
-                <div className="relative h-56 w-full border-b border-slate-200 bg-white sm:h-64">
-                  {spotlight.imageDataUrl ? (
-                    <img
-                      src={spotlight.imageDataUrl}
-                      alt={spotlight.name}
-                      className="h-full w-full bg-white object-contain p-2"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-sm font-bold text-slate-400">
-                      NO IMAGE
-                    </div>
-                  )}
-                  <div className="absolute left-4 top-4">
-                    <span className="rounded-md bg-slate-900/90 px-3 py-1 text-xs font-bold text-emerald-300 shadow">
-                      ただいまスキャンした商品
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <CountryTag
-                        countryCode={spotlight.countryCode}
-                        countryName={spotlight.countryName}
-                        region={spotlight.region}
-                        size="lg"
-                      />
-                      <span className="tabular-nums text-3xl font-black text-slate-900">
-                        ¥{spotlight.price.toLocaleString()}
-                      </span>
-                    </div>
-
-                    <h3 className="mt-3 text-2xl font-black leading-snug text-slate-900 sm:text-3xl">
-                      {spotlight.name}
-                    </h3>
-
-                    <div className="mt-2.5">
-                      <CertificationBadgeList badges={spotlight.badges} />
-                    </div>
-
-                    <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                      <div className="text-[11px] font-black tracking-wider text-emerald-800">
-                        フェアトレード・ストーリー
-                      </div>
-                      <p className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-line pr-1 text-sm font-medium leading-relaxed text-slate-800 sm:text-base">
-                        {spotlight.story}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-1 items-center justify-center p-8 text-sm font-bold text-slate-400">
-                商品をスキャンすると詳細が表示されます
-              </div>
-            )}
+          <section className="pos-hero" aria-live="polite">
+            <h2>お支払い合計（税込）</h2>
+            <b>{yen(displayState.totalAmount)}</b>
+            {tender !== undefined && tender > 0 ? <>
+              <div className="pos-row spread">お預かり<b>{yen(tender)}</b></div>
+              <div className="pos-row spread">{balance < 0 ? '不足額' : 'お釣り'}<b>{yen(Math.abs(balance))}</b></div>
+            </> : spotlight && <div className="pos-story">
+              <strong>{spotlight.name} ・ {spotlight.countryName}</strong>
+              <p>{spotlight.story}</p>
+              <CertificationBadgeList badges={spotlight.badges}/>
+            </div>}
+            <Hills/>
           </section>
         </main>
       )}

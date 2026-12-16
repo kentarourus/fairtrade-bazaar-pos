@@ -565,10 +565,10 @@ export class PosSyncHost {
       encryptedSession,
     });
 
-    if (role === 'customer') {
+    if (role === 'customer' || role === 'scanner') {
       this.replyToClient(senderId, transport, {
         type: 'CUSTOMER_STATE',
-        state: st,
+        state: this.callbacks.getLatestCustomerState(),
       });
     }
   }

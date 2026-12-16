@@ -124,7 +124,7 @@ export function PreOpenCheckView({
       id: 'barcode',
       title: '2. バーコード読み取り確認',
       ok: scanTestedOk,
-      summary: scanTestMsg ?? '実物バーコードを入力またはスキャンして商品照合を確認します',
+      summary: scanTestMsg ?? 'JANか品番を入力。空欄なら最初のJAN登録商品で照合します。',
       icon: ScanBarcode,
       action: (
         <form onSubmit={handleRunScanTest} className="flex items-center gap-1.5">
@@ -132,7 +132,7 @@ export function PreOpenCheckView({
             type="text"
             value={scanTestInput}
             onChange={(e) => setScanTestInput(e.target.value)}
-            placeholder="JAN入力(空で先頭商品をテスト)"
+            aria-label="照合するJANまたは品番" placeholder="JANまたは品番"
             className="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
           />
           <button
@@ -166,12 +166,12 @@ export function PreOpenCheckView({
     },
     {
       id: 'customer',
-      title: '4. お客様画面接続確認（Chromebook）',
+      title: '4. お客様用画面の接続（Chromebook・iPad）',
       ok: customerCount > 0,
       summary: hostSync.enabled
         ? customerCount > 0
           ? `${customerCount}台のお客様向け画面が接続中です`
-          : 'お客様画面が未接続です（Chromebookで4桁コードを入力して接続）'
+          : 'お客様用画面で親機の4桁コードを入力してください。'
         : '親機連携がOFFです',
       icon: Laptop,
       action: null,
@@ -282,10 +282,11 @@ export function PreOpenCheckView({
     },
   ];
 
+  const [pendingOnly, setPendingOnly] = useState(false);
   const passedCount = checks.filter((c) => c.ok).length;
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="market market-check min-h-screen">
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 text-white">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-4 py-3">
           <div className="flex items-center gap-2.5">
@@ -299,7 +300,7 @@ export function PreOpenCheckView({
             </button>
             <div className="flex items-center gap-2">
               <ClipboardCheck className="h-5 w-5 text-emerald-400" />
-              <h1 className="text-sm font-black sm:text-base">開店前の一括動作チェック</h1>
+              <h1 className="text-sm font-black sm:text-base">開店前チェック</h1>
             </div>
           </div>
           <button
@@ -314,23 +315,24 @@ export function PreOpenCheckView({
       </header>
 
       <main className="mx-auto max-w-4xl space-y-4 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white p-4">
+        <div className="check-progress">
           <div>
-            <div className="text-xs font-bold text-slate-500">本日のチェック進捗</div>
-            <div className="tabular-nums mt-0.5 text-2xl font-black text-slate-900">
-              {passedCount} / {checks.length} 項目クリア
-            </div>
+            <p>開店準備</p>
+            <h2>{passedCount === checks.length ? '全項目を確認しました' : `あと ${checks.length - passedCount} 項目を確認`}</h2>
           </div>
-          <div className="h-3 w-full overflow-hidden rounded-full bg-slate-200 sm:w-64">
-            <div
-              className="h-full bg-emerald-600 transition-all"
-              style={{ width: `${Math.round((passedCount / checks.length) * 100)}%` }}
-            />
+          <div>
+            <strong>{passedCount} / {checks.length} 項目完了</strong>
+            <progress value={passedCount} max={checks.length} aria-label="開店準備の進捗"/>
           </div>
         </div>
-
-        <div className="space-y-2.5">
-          {checks.map((c) => {
+        <div className="check-switch">
+          <button aria-pressed={!pendingOnly} onClick={() => setPendingOnly(false)}>すべて</button>
+          <button aria-pressed={pendingOnly} onClick={() => setPendingOnly(true)}>未確認（{checks.length - passedCount}）</button>
+        </div>
+        <div className="check-list space-y-2.5">
+          {pendingOnly && scanTestedOk && <p role="status" className="text-sm text-emerald-700">{scanTestMsg}</p>}
+          {pendingOnly && passedCount === checks.length && <p role="status">未確認の項目はありません。</p>}
+          {checks.filter(c => !pendingOnly || !c.ok).map((c) => {
             const Icon = c.icon;
             return (
               <div
@@ -341,7 +343,7 @@ export function PreOpenCheckView({
                     : 'border-amber-300 bg-amber-50/40'
                 }`}
               >
-                <div className="flex items-start gap-3">
+                <div className="flex min-w-0 items-start gap-3">
                   <div
                     className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
                       c.ok ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'
@@ -354,7 +356,7 @@ export function PreOpenCheckView({
                       <Icon className="h-4 w-4 text-slate-500" />
                       {c.title}
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-600">{c.summary}</p>
+                    <p className="mt-1 text-sm text-slate-600">{c.summary}</p>
                   </div>
                 </div>
                 {c.action && <div>{c.action}</div>}

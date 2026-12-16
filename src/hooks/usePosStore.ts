@@ -134,6 +134,7 @@ export interface PosStore {
   lastCompletedSale: SaleRecord | null;
   lastFeedback: ScanFeedback | null;
   customerDisplayState: CustomerDisplayState;
+  setTenderPreview: (value?: number) => void;
   totalAmount: number;
   totalCount: number;
 
@@ -2521,6 +2522,7 @@ export function usePosStore(): PosStore {
 
   const isPracticeMode = false;
 
+  const [tenderPreview, setTenderPreview] = useState<number>();
   const customerDisplayState = useMemo<CustomerDisplayState>(() => {
     const phase: CustomerDisplayState['phase'] =
       cart.length > 0 ? 'scanning' : lastCompletedSale ? 'completed' : 'idle';
@@ -2572,6 +2574,8 @@ export function usePosStore(): PosStore {
 
     return {
       phase,
+      registerId: settings.registerId,
+      tenderPreview: phase === 'scanning' ? tenderPreview : undefined,
       bazaarName: settings.bazaarName,
       subtitle: settings.subtitle,
       welcomeMessage: settings.welcomeMessage,
@@ -2588,7 +2592,7 @@ export function usePosStore(): PosStore {
       countriesInCart,
       updatedAt: Date.now(),
     };
-  }, [cart, lastCompletedSale, products, settings, spotlightProduct, totalAmount, totalCount]);
+  }, [cart, lastCompletedSale, products, settings, spotlightProduct, totalAmount, totalCount, tenderPreview]);
 
   return {
     loaded,
@@ -2613,6 +2617,7 @@ export function usePosStore(): PosStore {
     lastCompletedSale,
     lastFeedback,
     customerDisplayState,
+    setTenderPreview,
     totalAmount,
     totalCount,
     startNewSession,

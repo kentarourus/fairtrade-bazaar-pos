@@ -266,6 +266,8 @@ export interface BazaarSettings {
 }
 
 export interface CustomerDisplayState {
+  tenderPreview?: number;
+  registerId?: string;
   phase: 'idle' | 'scanning' | 'completed';
   bazaarName: string;
   subtitle: string;
