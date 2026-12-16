@@ -121,7 +121,7 @@ function emptyProductForm(prefillJan = ''): ProductFormState {
     group: GROUP_PRESETS[0],
     variant: '',
     name: '',
-    price: '534',
+    price: '',
     costPrice: '',
     stock: '10',
     initialStock: '10',
@@ -2932,15 +2932,27 @@ export function AdminView({
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-700">販売価格（税込・1円以上）*</label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={editingForm.price}
-                    onChange={(e) => setEditingForm({ ...editingForm, price: e.target.value })}
-                    className="tabular-nums mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold"
-                  />
+                  <label className="text-xs font-bold text-slate-700">販売価格（税込・手入力・1円以上）*</label>
+                  <div className="relative mt-1">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-black text-slate-500">
+                      ¥
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      required
+                      value={editingForm.price}
+                      onChange={(e) => {
+                        const normalized = e.target.value
+                          .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+                          .replace(/[^0-9]/g, '');
+                        setEditingForm({ ...editingForm, price: normalized });
+                      }}
+                      placeholder="例: 550"
+                      className="tabular-nums w-full rounded-lg border border-slate-300 bg-white py-2 pl-7 pr-3 text-sm font-bold"
+                    />
+                  </div>
                 </div>
 
                 <div>
