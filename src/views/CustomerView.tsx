@@ -830,79 +830,88 @@ export function CustomerView({
 
       {/* PHASE 3: CHECKOUT COMPLETED (LARGE CHANGE + FAIRTRADE IMPACT) */}
       {displayState.phase === 'completed' && displayState.lastCompletedSale && (
-        <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center p-5 sm:p-8">
+        <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center p-3 sm:p-5">
           <div className="animate-pop-in w-full overflow-hidden rounded-2xl border-2 border-slate-900 bg-white shadow-xl">
-            <div className="flex flex-col items-center bg-emerald-700 px-6 py-6 text-center text-white">
+            <div className="flex flex-col items-center bg-emerald-700 px-5 py-4 text-center text-white sm:px-6 sm:py-5">
               <div className="flex items-center gap-2.5">
-                <CheckCircle2 className="h-9 w-9" />
-                <h2 className="text-3xl font-black tracking-tight sm:text-4xl">
+                <CheckCircle2 className="h-8 w-8 sm:h-9 sm:w-9" />
+                <h2 className="text-2xl font-black tracking-tight sm:text-3xl">
                   ありがとうございました
                 </h2>
               </div>
-              <p className="mt-1 font-mono text-xs text-emerald-100">
+              <p className="mt-0.5 font-mono text-xs text-emerald-100">
                 お会計完了 ・ 伝票番号 {displayState.lastCompletedSale.receiptNo}
               </p>
             </div>
 
-            <div className="p-6 sm:p-8">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 text-center">
-                  <div className="text-xs font-bold text-slate-500">お支払い合計</div>
-                  <div className="tabular-nums mt-1 text-3xl font-black text-slate-900">
-                    ¥{displayState.lastCompletedSale.totalAmount.toLocaleString()}
+            <div
+              className={`grid gap-5 p-4 sm:p-6 ${
+                displayState.cloudReceiptEnabled !== false
+                  ? 'md:grid-cols-[minmax(0,1fr)_minmax(290px,360px)] md:items-stretch'
+                  : ''
+              }`}
+            >
+              <div className="flex flex-col justify-between gap-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 text-center">
+                    <div className="text-xs font-bold text-slate-500">お支払い合計</div>
+                    <div className="tabular-nums mt-1 text-2xl font-black text-slate-900 lg:text-3xl">
+                      ¥{displayState.lastCompletedSale.totalAmount.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 text-center">
+                    <div className="text-xs font-bold text-slate-500">お預かり</div>
+                    <div className="tabular-nums mt-1 text-2xl font-black text-slate-900 lg:text-3xl">
+                      ¥{displayState.lastCompletedSale.receivedAmount.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-3.5 text-center">
+                    <div className="text-xs font-black text-emerald-800">お釣り</div>
+                    <div className="tabular-nums mt-1 text-3xl font-black text-emerald-700 lg:text-4xl">
+                      {displayState.lastCompletedSale.changeAmount === 0
+                        ? 'ちょうど'
+                        : `¥${displayState.lastCompletedSale.changeAmount.toLocaleString()}`}
+                    </div>
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 text-center">
-                  <div className="text-xs font-bold text-slate-500">お預かり</div>
-                  <div className="tabular-nums mt-1 text-3xl font-black text-slate-900">
-                    ¥{displayState.lastCompletedSale.receivedAmount.toLocaleString()}
-                  </div>
-                </div>
-                <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4 text-center">
-                  <div className="text-xs font-black text-emerald-800">お釣り</div>
-                  <div className="tabular-nums mt-1 text-4xl font-black text-emerald-700 sm:text-5xl">
-                    {displayState.lastCompletedSale.changeAmount === 0
-                      ? 'ちょうど'
-                      : `¥${displayState.lastCompletedSale.changeAmount.toLocaleString()}`}
-                  </div>
-                </div>
+
+                {displayState.impactMessageEnabled !== false &&
+                  (displayState.impactTitle || displayState.lastCompletedSale.impactMessage) && (
+                    <div className="flex flex-1 flex-col justify-center rounded-xl border border-slate-300 bg-slate-50 p-4 text-center sm:p-5">
+                      <div className="mx-auto inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1 text-xs font-bold text-emerald-300">
+                        <HeartHandshake className="h-4 w-4" />
+                        {displayState.impactTitle}
+                      </div>
+
+                      {displayState.countriesInCart.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap justify-center gap-2">
+                          {displayState.countriesInCart.map((c) => (
+                            <CountryTag
+                              key={`${c.code}-${c.name}`}
+                              countryCode={c.code}
+                              countryName={c.name}
+                              size="lg"
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="mt-3 text-base font-bold leading-relaxed text-slate-900 lg:text-lg">
+                        {displayState.lastCompletedSale.impactMessage}
+                      </p>
+                    </div>
+                  )}
               </div>
 
-              {displayState.impactMessageEnabled !== false &&
-                (displayState.impactTitle || displayState.lastCompletedSale.impactMessage) && (
-                  <div className="mt-6 rounded-xl border border-slate-300 bg-slate-50 p-6 text-center">
-                    <div className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1 text-xs font-bold text-emerald-300">
-                      <HeartHandshake className="h-4 w-4" />
-                      {displayState.impactTitle}
-                    </div>
-
-                    {displayState.countriesInCart.length > 0 && (
-                      <div className="mt-3 flex flex-wrap justify-center gap-2">
-                        {displayState.countriesInCart.map((c) => (
-                          <CountryTag
-                            key={`${c.code}-${c.name}`}
-                            countryCode={c.code}
-                            countryName={c.name}
-                            size="lg"
-                          />
-                        ))}
-                      </div>
-                    )}
-
-                    <p className="mt-4 text-lg font-bold leading-relaxed text-slate-900 sm:text-xl">
-                      {displayState.lastCompletedSale.impactMessage}
-                    </p>
-                  </div>
-                )}
-
               {displayState.cloudReceiptEnabled !== false && (
-                <div className="mt-5">
+                <div>
                   <CloudReceiptQr
                     sale={displayState.lastCompletedSale}
                     bazaarName={displayState.bazaarName}
                     subtitle={displayState.subtitle}
-                    size={212}
+                    size={260}
                     showActions={false}
+                    customerDisplay
                   />
                 </div>
               )}
