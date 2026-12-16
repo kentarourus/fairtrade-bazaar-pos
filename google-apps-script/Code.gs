@@ -644,6 +644,9 @@ function doPost(e) {
       recalculateProductSalesColsFromHistory_(ss);
       recalculateDerivedViews_(ss);
       ensureCashSheet_(ss);
+      if (typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.flush === 'function') {
+        SpreadsheetApp.flush();
+      }
 
       const latestProducts = readProductsFromSheet_(ss);
       return jsonOutput({
@@ -673,6 +676,9 @@ function doPost(e) {
       const oversoldWarnings = mergeSale_(ss, sale, existingLastRow);
       recalculateProductSalesColsFromHistory_(ss);
       recalculateDerivedViews_(ss);
+      if (typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.flush === 'function') {
+        SpreadsheetApp.flush();
+      }
       return jsonOutput({
         ok: true,
         spreadsheetName: ss.getName(),
@@ -1032,7 +1038,7 @@ function mergeSale_(ss, sale, existingLastRow) {
   const inserted = appendSaleIfMissing_(ss, sale);
   if (inserted && sale.status === 'completed') {
     return applyStockDeltaForSale_(ss, sale, -1, existingLastRow);
-  } else if (!inserted && sale.status === 'cancelled' && markSaleCancelled_(ss, sale.id)) {
+  } else if (!inserted && sale.status === 'cancelled' && markSaleCancelled_(ss, sale.id, sale.receiptNo)) {
     return applyStockDeltaForSale_(ss, sale, 1, existingLastRow);
   }
   return [];
@@ -1175,19 +1181,31 @@ function appendSaleIfMissing_(ss, sale) {
   return true;
 }
 
-function markSaleCancelled_(ss, saleId) {
+function markSaleCancelled_(ss, saleId, receiptNo) {
   const sheet = ss.getSheetByName(SHEET_SALES);
   if (!sheet || sheet.getLastRow() < 2) return false;
   const colMap = resolveColumnMap_(sheet, SALES_COL_ALIASES);
-  if (!colMap.saleId || !colMap.status) return false;
+  if ((!colMap.saleId && !colMap.receiptNo) || !colMap.status) return false;
 
   const lastRow = sheet.getLastRow();
-  const idValues = sheet.getRange(2, colMap.saleId, lastRow - 1, 1).getValues();
+  const idValues = colMap.saleId
+    ? sheet.getRange(2, colMap.saleId, lastRow - 1, 1).getValues()
+    : null;
+  const receiptValues = colMap.receiptNo
+    ? sheet.getRange(2, colMap.receiptNo, lastRow - 1, 1).getValues()
+    : null;
   const statusValues = sheet.getRange(2, colMap.status, lastRow - 1, 1).getValues();
+  const targetId = String(saleId || '').trim();
+  const targetNo = String(receiptNo || '').trim();
   let changed = false;
 
-  for (let i = 0; i < idValues.length; i++) {
-    if (String(idValues[i][0] || '').trim() === String(saleId)) {
+  for (let i = 0; i < statusValues.length; i++) {
+    const rowId = idValues ? String(idValues[i][0] || '').trim() : '';
+    const rowNo = receiptValues ? String(receiptValues[i][0] || '').trim() : '';
+    const matches =
+      (targetId && rowId && rowId === targetId) ||
+      (targetNo && rowNo && rowNo === targetNo);
+    if (matches) {
       if (String(statusValues[i][0] || '').indexOf('取消') === -1) {
         safeSetCellValue_(sheet, i + 2, colMap.status, '取消済');
         changed = true;

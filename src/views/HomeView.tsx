@@ -19,6 +19,7 @@ import type { PosStore } from '../hooks/usePosStore';
 import type { HostSyncController } from '../hooks/useHostSync';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import { PROJECT_CONFIG } from '../data/projectConfig';
+import { isLowStock } from '../utils/stock';
 
 interface HomeViewProps {
   store: PosStore;
@@ -32,9 +33,7 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
   const totalRevenue = completedSales.reduce((sum, s) => sum + s.totalAmount, 0);
   const totalStockUnits = store.products.reduce((sum, p) => sum + Math.max(0, p.stock), 0);
   const outOfStockCount = store.products.filter((p) => p.stock <= 0).length;
-  const lowStockCount = store.products.filter(
-    (p) => p.stock > 0 && p.stock <= store.settings.lowStockThreshold
-  ).length;
+  const lowStockCount = store.products.filter((p) => isLowStock(p)).length;
   const pendingTotal = Math.max(store.pendingOutboxCount, store.unsyncedSalesCount);
 
   return (

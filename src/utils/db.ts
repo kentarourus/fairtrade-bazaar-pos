@@ -6,10 +6,62 @@ import type {
   CashCountRecord,
   OutboxEntry,
   Product,
+  SaleItem,
   SaleRecord,
 } from '../types';
 import { DEFAULT_SETTINGS } from '../data/presets';
 import { getBusinessDateString } from './csv';
+import { normalizeJan } from './jan';
+
+/**
+ * 売上明細の1商品に対応するマスタ商品を多キー（ID → JAN → 商品番号 → 商品名+種類 → 商品名）で照合する。
+ * スプレッドシート経由で読み込まれた売上（productId に品番や商品名が入っているケース）でも確実に一致させる。
+ */
+export function findMatchingProductForSaleItem(
+  products: Product[],
+  item: Pick<SaleItem, 'productId' | 'jan' | 'productCode' | 'name' | 'variant'>
+): Product | undefined {
+  if (!products.length) return undefined;
+  const pid = (item.productId || '').trim();
+  if (pid) {
+    const byId = products.find((p) => p.id === pid);
+    if (byId) return byId;
+  }
+  const jan = normalizeJan(item.jan || '');
+  if (jan) {
+    const byJan = products.find((p) => normalizeJan(p.jan || '') === jan);
+    if (byJan) return byJan;
+  }
+  const code = (item.productCode || '').trim();
+  if (code) {
+    const byCode = products.find((p) => (p.productCode || '').trim() === code);
+    if (byCode) return byCode;
+  }
+  if (pid) {
+    const byPidCode = products.find((p) => (p.productCode || '').trim() === pid);
+    if (byPidCode) return byPidCode;
+    const byPidJan = products.find((p) => {
+      const pJan = normalizeJan(p.jan || '');
+      return Boolean(pJan && pJan === normalizeJan(pid));
+    });
+    if (byPidJan) return byPidJan;
+  }
+  const name = (item.name || '').trim();
+  const variant = (item.variant || '').trim();
+  if (name) {
+    const byNameVariant = products.find(
+      (p) => p.name.trim() === name && (p.variant || '').trim() === variant
+    );
+    if (byNameVariant) return byNameVariant;
+    const byName = products.find((p) => p.name.trim() === name);
+    if (byName) return byName;
+  }
+  if (pid) {
+    const byPidName = products.find((p) => p.name.trim() === pid);
+    if (byPidName) return byPidName;
+  }
+  return undefined;
+}
 
 interface PosDbSchema extends DBSchema {
   products: {
@@ -353,7 +405,7 @@ export async function dbCancelSaleAtomic(
   cancelledAt: number,
   cancelledBy?: string,
   workspaceId?: string
-): Promise<{ sale: SaleRecord; products: Product[] } | null> {
+): Promise<{ sale: SaleRecord; products: Product[]; restoredProductIds: string[] } | null> {
   const db = await getDb(workspaceId);
   const tx = db.transaction(['products', 'sales'], 'readwrite');
   const pStore = tx.objectStore('products');
@@ -378,13 +430,16 @@ export async function dbCancelSaleAtomic(
     sheetSynced: false,
   };
 
+  const allProducts = (await pStore.getAll()).map(hydrateProduct);
   const restoreMap = new Map<string, number>();
   for (const item of existing.items) {
-    restoreMap.set(item.productId, (restoreMap.get(item.productId) ?? 0) + item.quantity);
+    const matched = findMatchingProductForSaleItem(allProducts, item);
+    const targetId = matched ? matched.id : item.productId;
+    restoreMap.set(targetId, (restoreMap.get(targetId) ?? 0) + item.quantity);
   }
 
-  const allProducts = (await pStore.getAll()).map(hydrateProduct);
   const updatedProducts: Product[] = [];
+  const restoredProductIds: string[] = [];
 
   for (const prod of allProducts) {
     const addBack = restoreMap.get(prod.id);
@@ -396,6 +451,7 @@ export async function dbCancelSaleAtomic(
       };
       await pStore.put(updated);
       updatedProducts.push(updated);
+      restoredProductIds.push(prod.id);
     } else {
       updatedProducts.push(prod);
     }
@@ -404,7 +460,11 @@ export async function dbCancelSaleAtomic(
   await sStore.put(updatedSale);
   await tx.done;
 
-  return { sale: updatedSale, products: sortProductsList(updatedProducts) };
+  return {
+    sale: updatedSale,
+    products: sortProductsList(updatedProducts),
+    restoredProductIds,
+  };
 }
 
 /**

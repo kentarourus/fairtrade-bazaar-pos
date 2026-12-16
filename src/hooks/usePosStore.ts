@@ -1416,7 +1416,7 @@ export function usePosStore(): PosStore {
         workspaceIdRef.current
       );
       if (!result) return;
-      const { sale: updatedSale, products: updatedProducts } = result;
+      const { sale: updatedSale, products: updatedProducts, restoredProductIds } = result;
       const nextSales = salesRef.current.map((s) => (s.id === saleId ? updatedSale : s));
       productsRef.current = updatedProducts;
       salesRef.current = nextSales;
@@ -1429,17 +1429,28 @@ export function usePosStore(): PosStore {
       );
 
       if (isSheetWriteActive()) {
-        const involved = updatedProducts.filter((p) =>
-          updatedSale.items.some((i) => i.productId === p.id)
+        const restoredSet = new Set(restoredProductIds);
+        const involved = updatedProducts.filter(
+          (p) =>
+            restoredSet.has(p.id) ||
+            updatedSale.items.some(
+              (i) =>
+                i.productId === p.id ||
+                (Boolean(p.productCode) && p.productCode === i.productCode) ||
+                (Boolean(p.jan) && p.jan === i.jan) ||
+                p.name === i.name
+            )
         );
         await enqueueOutbox('cancelSale', updatedSale.id, {
           sale: updatedSale,
           products: involved,
         });
         void flushOutbox();
+      } else {
+        refreshSyncBadge();
       }
     },
-    [enqueueOutbox, flushOutbox, recordAudit]
+    [enqueueOutbox, flushOutbox, recordAudit, refreshSyncBadge]
   );
 
   const clearAllSales = useCallback(async () => {

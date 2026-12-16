@@ -23,6 +23,7 @@ import type { PosStore } from '../hooks/usePosStore';
 import { fetchDashboardFromSpreadsheet } from '../utils/sheets';
 import { exportActivityReportHtml, formatDateTimeJa } from '../utils/csv';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
+import { isLowStock, isStockAlert } from '../utils/stock';
 
 interface DashboardViewProps {
   store: PosStore;
@@ -245,7 +246,7 @@ export function DashboardView({
       totalInitialStock += p.initialStock;
       totalRemainingStock += p.stock;
       if (p.stock <= 0) soldOutCount++;
-      else if (p.stock <= store.settings.lowStockThreshold) lowStockCount++;
+      else if (isLowStock(p)) lowStockCount++;
 
       rankingList.push({ product: p, soldQty, revenue, profit, estHoursLeft });
 
@@ -299,15 +300,12 @@ export function DashboardView({
       .sort((a, b) => b.revenue - a.revenue);
 
     const alertProducts = scopedProducts
-      .filter((p) => p.stock <= store.settings.lowStockThreshold)
+      .filter((p) => isStockAlert(p))
       .sort((a, b) => a.stock - b.stock);
 
     const sellThroughPct =
-      totalInitialStock > 0
-        ? Math.min(
-            100,
-            Math.round(((totalInitialStock - totalRemainingStock) / totalInitialStock) * 100)
-          )
+      totalInitialStock > 0 && totalItemsSold > 0
+        ? Math.min(100, Math.max(0, Math.round((totalItemsSold / totalInitialStock) * 100)))
         : 0;
 
     const targetRevenue = store.settings.targetRevenue || 50000;
@@ -341,7 +339,6 @@ export function DashboardView({
     filteredSales,
     activeProducts,
     companyFilter,
-    store.settings.lowStockThreshold,
     store.settings.targetRevenue,
   ]);
 
@@ -909,7 +906,7 @@ export function DashboardView({
                                   className={
                                     product.stock <= 0
                                       ? 'text-red-600'
-                                      : product.stock <= store.settings.lowStockThreshold
+                                      : isLowStock(product)
                                       ? 'text-amber-700'
                                       : 'text-slate-900'
                                   }

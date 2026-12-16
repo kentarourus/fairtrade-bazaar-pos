@@ -36,6 +36,7 @@ import type { HostSyncController } from '../hooks/useHostSync';
 import type { AdminTab } from './AdminView';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { CloudReceiptQr } from '../components/CloudReceiptQr';
+import { isLowStock } from '../utils/stock';
 import { PairingModal } from '../components/PairingModal';
 import { CountryTag } from '../components/ProductBadges';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
@@ -435,7 +436,7 @@ export function RegisterView({
         </span>
       );
     }
-    if (avail <= store.settings.lowStockThreshold) {
+    if (isLowStock(p, avail)) {
       return (
         <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-900">
           残{avail}

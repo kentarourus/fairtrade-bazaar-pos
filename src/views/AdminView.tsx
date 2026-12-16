@@ -55,6 +55,7 @@ import {
 import { PROJECT_CONFIG } from '../data/projectConfig';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { CloudReceiptQr } from '../components/CloudReceiptQr';
+import { isLowStock } from '../utils/stock';
 import { PhotoCaptureCamera } from '../components/PhotoCaptureCamera';
 import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
@@ -675,11 +676,9 @@ export function AdminView({
   const inventoryStats = useMemo(() => {
     const totalStock = store.products.reduce((s, p) => s + p.stock, 0);
     const soldOut = store.products.filter((p) => p.stock <= 0).length;
-    const lowStock = store.products.filter(
-      (p) => p.stock > 0 && p.stock <= store.settings.lowStockThreshold
-    ).length;
+    const lowStock = store.products.filter((p) => isLowStock(p)).length;
     return { totalStock, soldOut, lowStock };
-  }, [store.products, store.settings.lowStockThreshold]);
+  }, [store.products]);
 
   // Item 5: Accurate business-date, register, and operator-scoped cash close calculation
   const availableCloseDates = useMemo(() => {
@@ -1216,7 +1215,7 @@ export function AdminView({
               </div>
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
                 <div className="text-xs font-bold text-amber-900">
-                  残りわずか（{store.settings.lowStockThreshold}個以下）
+                  残りわずか（元在庫の1/3以下）
                 </div>
                 <div className="tabular-nums mt-1 text-2xl font-black text-amber-900">
                   {inventoryStats.lowStock}品
@@ -1258,7 +1257,7 @@ export function AdminView({
                             <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-black text-white">
                               売切・ブロック中
                             </span>
-                          ) : p.stock <= store.settings.lowStockThreshold ? (
+                          ) : isLowStock(p) ? (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                               残りわずか
                             </span>
@@ -1275,7 +1274,7 @@ export function AdminView({
                             className={`h-full transition-all ${
                               p.stock <= 0
                                 ? 'bg-red-600'
-                                : p.stock <= store.settings.lowStockThreshold
+                                : isLowStock(p)
                                 ? 'bg-amber-500'
                                 : 'bg-emerald-600'
                             }`}

@@ -14,11 +14,13 @@ import {
   dbGetAllProducts,
   dbGetAllSales,
   dbPutProducts,
+  dbPutSale,
   dbRestoreBackupAtomic,
   dbSaveSettings,
   dbSetMeta,
   getPreRestoreSnapshot,
 } from '../src/utils/db';
+import { isLowStock, isStockAlert } from '../src/utils/stock';
 import {
   createSampleProducts,
   DEFAULT_IMPACT_TIERS,
@@ -797,4 +799,102 @@ it('14. resetAllTransactions で売上・カート・現金点検・ログを完
   } finally {
     root.unmount();
   }
+});
+
+it('15. 在庫少警告は元在庫の1/3以下になったときのみ true になる', () => {
+  // 開店前（現在在庫 === 元在庫）はどの個数でも残少にならない
+  expect(isLowStock({ initialStock: 1, stock: 1 })).toBe(false);
+  expect(isLowStock({ initialStock: 2, stock: 2 })).toBe(false);
+  expect(isLowStock({ initialStock: 3, stock: 3 })).toBe(false);
+  expect(isLowStock({ initialStock: 9, stock: 9 })).toBe(false);
+
+  // 元在庫9 → 4は通常、3以下は残少、0は売切（isLowStockはfalse、isStockAlertはtrue）
+  expect(isLowStock({ initialStock: 9, stock: 4 })).toBe(false);
+  expect(isLowStock({ initialStock: 9, stock: 3 })).toBe(true);
+  expect(isLowStock({ initialStock: 9, stock: 1 })).toBe(true);
+  expect(isLowStock({ initialStock: 9, stock: 0 })).toBe(false);
+  expect(isStockAlert({ initialStock: 9, stock: 0 })).toBe(true);
+
+  // 元在庫10 → 4は通常、3以下は残少
+  expect(isLowStock({ initialStock: 10, stock: 4 })).toBe(false);
+  expect(isLowStock({ initialStock: 10, stock: 3 })).toBe(true);
+
+  // 元在庫3 → 2は通常、1は残少 / 元在庫2 → 1は半分(50%)なので残少ではない
+  expect(isLowStock({ initialStock: 3, stock: 2 })).toBe(false);
+  expect(isLowStock({ initialStock: 3, stock: 1 })).toBe(true);
+  expect(isLowStock({ initialStock: 2, stock: 1 })).toBe(false);
+
+  // カート投入後の残り可能数（第2引数）でも正しく判定
+  expect(isLowStock({ initialStock: 12, stock: 6 }, 4)).toBe(true);
+  expect(isLowStock({ initialStock: 12, stock: 6 }, 5)).toBe(false);
+});
+
+it('16. 売上取消時、productIdがシート由来の品番/商品名になっていても在庫が正確に復元される', async () => {
+  const wsId = `ws-cancel-restore-${Date.now()}`;
+  const prod: Product = {
+    id: 'r8-078751',
+    jan: '4524295001116',
+    productCode: '078751',
+    company: 'People Tree',
+    group: '板チョコ',
+    variant: 'ミルク',
+    name: '板チョコ ミルク',
+    price: 555,
+    costPrice: 380,
+    stock: 7,
+    initialStock: 10,
+    countryCode: 'CH',
+    countryName: 'スイス（加工）',
+    region: 'ヨーロッパ',
+    story: '',
+    badges: ['fairtrade'],
+    updatedAt: Date.now(),
+  };
+  await dbPutProducts([prod], true, wsId);
+
+  // スプレッドシート経由などで productId が品番 "078751" になっている完了売上
+  const sheetPulledSale: SaleRecord = {
+    id: 'sale-from-sheet-1',
+    receiptNo: 'R1-0099',
+    registerId: 'R1',
+    operatorName: '担当A',
+    timestamp: Date.now(),
+    businessDate: '2026-12-16',
+    items: [
+      {
+        productId: '078751',
+        jan: '',
+        productCode: '078751',
+        company: 'People Tree',
+        group: '板チョコ',
+        variant: 'ミルク',
+        name: '板チョコ ミルク',
+        price: 555,
+        quantity: 3,
+        subtotal: 1665,
+        countryName: 'スイス（加工）',
+        category: '板チョコ',
+      },
+    ],
+    totalAmount: 1665,
+    receivedAmount: 2000,
+    changeAmount: 335,
+    status: 'completed',
+    countries: ['スイス（加工）'],
+    impactMessage: '',
+    sheetSynced: true,
+  };
+  await dbPutSale(sheetPulledSale, wsId);
+
+  const res = await dbCancelSaleAtomic(sheetPulledSale.id, Date.now(), '管理者', wsId);
+  expect(res).not.toBeNull();
+  expect(res!.sale.status).toBe('cancelled');
+  expect(res!.restoredProductIds).toContain('r8-078751');
+  expect(res!.products.find((p) => p.id === 'r8-078751')?.stock).toBe(10);
+
+  // 二重取消では在庫が二重に加算されない
+  const second = await dbCancelSaleAtomic(sheetPulledSale.id, Date.now(), '管理者', wsId);
+  expect(second).toBeNull();
+  const persisted = await dbGetAllProducts(wsId);
+  expect(persisted.find((p) => p.id === 'r8-078751')?.stock).toBe(10);
 });
