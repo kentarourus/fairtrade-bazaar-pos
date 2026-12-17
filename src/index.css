@@ -375,9 +375,10 @@
   max-width: 46%;
   padding: 0 9px;
 }
-.pos-camera > div {
-  height: clamp(170px, 27dvh, 270px);
-  aspect-ratio: auto;
+.pos-camera {
+  flex: none;
+  width: min(100%, 48dvh, 480px);
+  margin-inline: auto;
 }
 .pos-camera-info {
   font-size: 14px;
@@ -1023,9 +1024,6 @@
   }
   .pos-keys .pos-button {
     font-size: 20px;
-  }
-  .pos-camera > div {
-    height: 180px;
   }
   .pos-catalog {
     overflow: auto;

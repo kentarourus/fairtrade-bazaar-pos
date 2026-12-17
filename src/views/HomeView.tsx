@@ -57,7 +57,7 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
                 )}
               </div>
               <p className="truncate text-xs text-slate-300">
-                担当: {store.settings.currentOperator}<span className="hidden xl:inline"> ／ {store.settings.subtitle}</span>
+                担当: {store.settings.currentOperator}
               </p>
             </div>
           </div>
@@ -123,9 +123,6 @@ export function HomeView({ store, hostSync, onSelectMode, onLockSession }: HomeV
               <h3 className="flex items-center gap-3 text-xl font-black">
                 <ShoppingCart className="size-6 text-emerald-300" /> レジで会計
               </h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                {hostSync.enabled ? '親機は稼働中です。接続したまま会計を始められます。' : 'スマホで商品を読み取る場合や、お客様用画面を使う場合は、先に親機を起動します。'}
-              </p>
               <div className="mt-3 grid gap-2">
                 <button type="button" onClick={() => onSelectMode('register', { autoStartHost: true })}
                   className="flex min-h-13 items-center justify-center gap-2 rounded-xl bg-emerald-300 px-3 font-black text-emerald-950 hover:bg-emerald-200">

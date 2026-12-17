@@ -772,12 +772,6 @@ export function SessionGateView({
                       {showSheetSetup ? '詳細を閉じる' : 'シート・GAS URLを設定'}
                     </button>
                   </div>
-                  {!showSheetSetup && (
-                    <p className="mt-1.5 text-[11px] text-slate-600">
-                      内蔵の2026バザー商品57件ですぐ開始できます（既定シート：{PROJECT_CONFIG.spreadsheetTitle}／リアルタイム同期は「管理画面 → 同期」からも設定可）。
-                    </p>
-                  )}
-
                   {showSheetSetup && (
                   <div className="mt-3 space-y-2.5 border-t border-emerald-200 pt-3">
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -867,7 +861,7 @@ export function SessionGateView({
                     </div>
 
                     <p className="text-[11px] text-slate-600">
-                      ※ URL未入力でも内蔵の2026バザー商品57件ですぐ開始でき、後から「管理画面 → 同期」で紐付けできます。
+                      URL未入力時は内蔵の商品を使用します。
                     </p>
 
                     {sheetPingMsg && (

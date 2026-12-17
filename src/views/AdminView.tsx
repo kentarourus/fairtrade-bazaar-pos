@@ -2399,19 +2399,6 @@ export function AdminView({
                     </div>
                   </div>
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="text-xs font-bold text-slate-600">
-                    お客さん画面の待機メッセージ
-                  </label>
-                  <input
-                    type="text"
-                    value={settingsDraft.welcomeMessage}
-                    onChange={(e) =>
-                      setSettingsDraft({ ...settingsDraft, welcomeMessage: e.target.value })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
               </div>
 
               {/* Cloud Receipt ON/OFF Toggle */}
@@ -2800,7 +2787,6 @@ export function AdminView({
                     <BarcodeScanner
                       mode="jan"
                       active={janScannerOpen}
-                      compact
                       onDetected={(code) => {
                         setEditingForm((prev) => (prev ? { ...prev, jan: code } : prev));
                         setJanScannerOpen(false);
@@ -3445,7 +3431,6 @@ export function AdminView({
                     <BarcodeScanner
                       mode="jan"
                       active={barcodeRegCameraOpen}
-                      compact
                       onDetected={(code) => {
                         const clean = normalizeJan(code);
                         if (barcodeRegTargetProduct) {

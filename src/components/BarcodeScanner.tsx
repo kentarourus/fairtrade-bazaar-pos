@@ -5,12 +5,10 @@ import {
   Flashlight,
   RefreshCw,
   ScanBarcode,
-  Sparkles,
 } from 'lucide-react';
 import {
   initBarcodeEngine,
   scanVideoFrame,
-  type ScannerEngineKind,
   type ScanTargetMode,
 } from '../utils/barcode';
 import { unlockAudio } from '../utils/sound';
@@ -21,7 +19,6 @@ interface BarcodeScannerProps {
   paused?: boolean;
   cooldownMs?: number;
   onDetected: (code: string) => void;
-  compact?: boolean;
   flashState?: 'idle' | 'ok' | 'error';
   overlayMessage?: string;
 }
@@ -32,7 +29,6 @@ export function BarcodeScanner({
   paused = false,
   cooldownMs = 1400,
   onDetected,
-  compact = false,
   flashState = 'idle',
   overlayMessage,
 }: BarcodeScannerProps) {
@@ -52,7 +48,6 @@ export function BarcodeScanner({
 
   const lastScanRef = useRef('');
 
-  const [engineKind, setEngineKind] = useState<ScannerEngineKind | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -100,19 +95,15 @@ export function BarcodeScanner({
       try {
         const kind = await initBarcodeEngine(mode);
         if (cancelled) return;
-        setEngineKind(kind);
 
-        const videoConstraints: MediaTrackConstraints = selectedDeviceId
-          ? {
-              deviceId: { exact: selectedDeviceId },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            }
-          : {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            };
+        const videoConstraints: MediaTrackConstraints = {
+          ...(selectedDeviceId
+            ? { deviceId: { exact: selectedDeviceId } }
+            : { facingMode: { ideal: 'environment' } }),
+          width: { ideal: 1280 },
+          height: { ideal: mode === 'jan' ? 960 : 720 },
+          ...(mode === 'jan' ? { aspectRatio: { ideal: 4 / 3 } } : {}),
+        };
 
         const stream = await navigator.mediaDevices.getUserMedia({
           video: videoConstraints,
@@ -261,7 +252,7 @@ export function BarcodeScanner({
     <div
       onClick={() => unlockAudio()}
       className={`relative w-full overflow-hidden rounded-2xl bg-[#1A1715] text-white transition-all ${borderFlashClass} ${
-        compact && mode !== 'qr' ? 'aspect-[16/10]' : 'aspect-[4/3] sm:aspect-[16/10]'
+        mode === 'qr' ? 'aspect-[4/3] sm:aspect-[16/10]' : 'aspect-[4/3]'
       }`}
     >
       <video
@@ -269,7 +260,7 @@ export function BarcodeScanner({
         playsInline
         muted
         autoPlay
-        className="h-full w-full object-cover"
+        className={mode === 'jan' ? 'h-full w-full object-contain' : 'h-full w-full object-cover'}
       />
       <canvas ref={canvasRef} className="hidden" />
 
@@ -283,7 +274,7 @@ export function BarcodeScanner({
                 : flashState === 'error'
                 ? 'border-rose-400 bg-rose-500/15'
                 : 'border-white/75 bg-black/10'
-            } ${mode === 'jan' ? 'h-28 w-[84%] max-w-sm' : 'h-44 w-44 sm:h-52 sm:w-52'}`}
+            } ${mode === 'jan' ? 'h-[42%] w-[84%] max-w-sm' : 'h-44 w-44 sm:h-52 sm:w-52'}`}
           >
             {/* Corner brackets */}
             <span className="absolute -left-1 -top-1 h-5 w-5 rounded-tl-lg border-l-4 border-t-4 border-amber-300" />
@@ -295,12 +286,11 @@ export function BarcodeScanner({
               <div className="animate-scan-line h-0.5 w-[90%] rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]" />
             )}
           </div>
-          <p className="mt-2.5 rounded-full bg-black/55 px-3 py-1 text-xs font-medium text-white/95 backdrop-blur-sm">
-            {overlayMessage ??
-              (mode === 'jan'
-                ? '枠内に市販のJANバーコードを横向きに合わせてください'
-                : '親機レジのQRコードを枠内に合わせてください')}
-          </p>
+          {(overlayMessage || mode === 'qr') && (
+            <p className="absolute bottom-2 rounded-full bg-black/65 px-3 py-1 text-center text-xs font-medium text-white">
+              {overlayMessage ?? '親機レジのQRコードを枠内に合わせてください'}
+            </p>
+          )}
         </div>
       )}
 
@@ -308,13 +298,7 @@ export function BarcodeScanner({
       <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm">
           <ScanBarcode className="h-3.5 w-3.5 text-amber-300" />
-          <span>{mode === 'jan' ? 'JAN-13 / JAN-8' : 'QRペアリング'}</span>
-          {engineKind && (
-            <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">
-              <Sparkles className="h-2.5 w-2.5 text-emerald-300" />
-              {engineKind === 'native' ? '高速ネイティブ' : 'WASM両OS対応'}
-            </span>
-          )}
+          <span>{mode === 'jan' ? 'バーコード' : 'QRペアリング'}</span>
         </div>
 
         <div className="flex items-center gap-1.5">

@@ -671,12 +671,11 @@ export function RegisterView({
                     }
                     cooldownMs={store.settings.scanCooldownMs}
                     onDetected={handleCameraDetected}
-                    compact
                     flashState={combinedFlash}
                   />
                 </div>
                 <div className="pos-row spread pos-camera-info">
-                  {scanning ? 'カメラ読取中も商品をタップできます' : 'カメラ待機中・読取停止'}
+                  {scanning ? 'カメラ読取中' : '読取停止中'}
                   <button
                     onClick={() => {
                       setScanning(false);
@@ -742,27 +741,28 @@ export function RegisterView({
                 </div>
               )}
             </div>
-            <div
-              role="status"
-              className={
-                'pos-feedback ' +
-                (showFeedback && !['added', 'undone'].includes(fb.status) ? 'warn' : '')
-              }
-            >
-              {showFeedback ? fb.message : '商品を選ぶか、バーコードを読み取ってください'}
-              {showFeedback &&
-                fb.status === 'added' &&
-                fb.productId &&
-                cartQtyMap.get(fb.productId) === fb.cartQuantity && (
-                  <button onClick={() => store.undoScannedProduct({ productId: fb.productId })}>
-                    <Undo2 size={18} />
-                    1個戻す
-                  </button>
+            {showFeedback && (
+              <div
+                role="status"
+                className={
+                  'pos-feedback ' +
+                  (!['added', 'undone'].includes(fb.status) ? 'warn' : '')
+                }
+              >
+                {fb.message}
+                {fb.status === 'added' &&
+                  fb.productId &&
+                  cartQtyMap.get(fb.productId) === fb.cartQuantity && (
+                    <button onClick={() => store.undoScannedProduct({ productId: fb.productId })}>
+                      <Undo2 size={18} />
+                      1個戻す
+                    </button>
+                  )}
+                {fb.status === 'not_found' && (
+                  <button onClick={() => onOpenAdminWithJan(fb.jan, 'products')}>コード登録</button>
                 )}
-              {showFeedback && fb.status === 'not_found' && (
-                <button onClick={() => onOpenAdminWithJan(fb.jan, 'products')}>コード登録</button>
-              )}
-            </div>
+              </div>
+            )}
           </section>
           {paying && (
             <section className="pos-cash">
@@ -1080,9 +1080,6 @@ export function RegisterView({
             </div>
 
             <div className="shrink-0 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
-              <p className="mb-2 text-center text-[11px] font-bold text-slate-500">
-                下のボタンを押すと、商品の読み取りを再開します。
-              </p>
               <button
                 type="button"
                 onClick={() => store.dismissCompletedSale()}

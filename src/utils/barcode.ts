@@ -139,24 +139,18 @@ export async function scanVideoFrame(
   const vw = video.videoWidth;
   const vh = video.videoHeight;
 
-  // Keep full frame for QR codes (screen/angled QR codes can sit anywhere in view),
-  // and crop center strip in JAN mode so dense 1D bars stay crisp.
-  const cropW = mode === 'jan' ? Math.round(vw * 0.94) : vw;
-  const cropH = mode === 'jan' ? Math.round(vh * 0.62) : vh;
-  const sx = Math.round((vw - cropW) / 2);
-  const sy = Math.round((vh - cropH) / 2);
-
+  // Match native detection and the uncropped preview, including the frame edges.
   const maxTargetWidth = mode === 'jan' ? 1080 : 960;
-  const scale = Math.min(1, maxTargetWidth / cropW);
-  const dw = Math.max(1, Math.round(cropW * scale));
-  const dh = Math.max(1, Math.round(cropH * scale));
+  const scale = Math.min(1, maxTargetWidth / vw, 1280 / vh);
+  const dw = Math.max(1, Math.round(vw * scale));
+  const dh = Math.max(1, Math.round(vh * scale));
 
   if (canvas.width !== dw) canvas.width = dw;
   if (canvas.height !== dh) canvas.height = dh;
 
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
-  ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, dw, dh);
+  ctx.drawImage(video, 0, 0, dw, dh);
 
   const imageData = ctx.getImageData(0, 0, dw, dh);
   const results = await readBarcodes(imageData, {

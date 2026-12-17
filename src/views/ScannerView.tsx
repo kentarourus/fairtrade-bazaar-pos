@@ -228,7 +228,8 @@ export function ScannerView({
           });
         },
         onScanResult: (fb: ScanFeedback) => {
-          setLastFeedback(fb);
+          // A single addition is already shown in the last-item card.
+          setLastFeedback(fb.status === 'added' && fb.quantityDelta === 1 ? null : fb);
           setHistory((prev) => [fb, ...prev].slice(0, 10));
           if (fb.status === 'added') {
             setLastAddedItem(fb);
@@ -622,11 +623,11 @@ export function ScannerView({
                   status !== 'connected' ? '再接続中・読み取り一時停止' :
                   scanQuantity > 1
                     ? `次の商品を「${scanQuantity}個まとめて」追加します`
-                    : '商品のJANバーコードを横向きにかざしてください'
+                    : undefined
                 }
               />
             ) : (
-              <div className="flex aspect-[16/10] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
+              <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
                 {status === 'error' ? (
                   <WifiOff className="h-9 w-9 text-red-400" />
                 ) : (
@@ -696,37 +697,34 @@ export function ScannerView({
               </div>
             )}
 
-            {/* High-Contrast Distinct Status Result Banner */}
-            <div
-              key={lastFeedback?.id ?? 'idle'}
-              className={`flex min-h-[64px] items-center gap-3 rounded-xl border px-4 py-3 ${
-                !lastFeedback
-                  ? 'border-slate-800 bg-slate-900 text-slate-400'
-                  : lastFeedback.status === 'added' || lastFeedback.status === 'undone'
-                  ? 'border-emerald-500 bg-emerald-950/90 text-emerald-100'
-                  : lastFeedback.status === 'change_handoff'
-                  ? 'border-sky-500 bg-sky-950/90 text-sky-100'
-                  : lastFeedback.status === 'not_found'
-                  ? 'border-amber-500 bg-amber-950/90 text-amber-100'
-                  : 'border-red-500 bg-red-950/90 text-red-100'
-              }`}
-            >
-              {!lastFeedback ? (
-                <ScanBarcode className="h-6 w-6 shrink-0 text-slate-500" />
-              ) : lastFeedback.status === 'added' || lastFeedback.status === 'undone' ? (
-                <CheckCircle2 className="h-7 w-7 shrink-0 text-emerald-400" />
-              ) : lastFeedback.status === 'not_found' ||
-                lastFeedback.status === 'change_handoff' ? (
-                <AlertTriangle className="h-7 w-7 shrink-0 text-amber-400" />
-              ) : (
-                <XCircle className="h-7 w-7 shrink-0 text-red-400" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-black">
-                  {lastFeedback ? lastFeedback.message : 'スキャン待機中'}
+            {lastFeedback && (
+              <div
+                key={lastFeedback.id}
+                className={`flex min-h-[64px] items-center gap-3 rounded-xl border px-4 py-3 ${
+                  lastFeedback.status === 'added' || lastFeedback.status === 'undone'
+                    ? 'border-emerald-500 bg-emerald-950/90 text-emerald-100'
+                    : lastFeedback.status === 'change_handoff'
+                    ? 'border-sky-500 bg-sky-950/90 text-sky-100'
+                    : lastFeedback.status === 'not_found'
+                    ? 'border-amber-500 bg-amber-950/90 text-amber-100'
+                    : 'border-red-500 bg-red-950/90 text-red-100'
+                }`}
+              >
+                {lastFeedback.status === 'added' || lastFeedback.status === 'undone' ? (
+                  <CheckCircle2 className="h-7 w-7 shrink-0 text-emerald-400" />
+                ) : lastFeedback.status === 'not_found' ||
+                  lastFeedback.status === 'change_handoff' ? (
+                  <AlertTriangle className="h-7 w-7 shrink-0 text-amber-400" />
+                ) : (
+                  <XCircle className="h-7 w-7 shrink-0 text-red-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-black">
+                    {lastFeedback.message}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* Shapla Neer Direct Picker (for craft items without commercial barcodes) */}
             <div className="overflow-hidden rounded-xl border border-emerald-700/60 bg-slate-900">

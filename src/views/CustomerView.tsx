@@ -574,18 +574,12 @@ export function CustomerView({
         </div>
       )}
 
-      {/* PHASE 1: IDLE / WELCOME & PRODUCT STORY SHOWCASE */}
+      {/* PHASE 1: IDLE / PRODUCT STORY SHOWCASE */}
       {displayState.phase === 'idle' && (
-        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center gap-5 p-5 sm:p-7">
-          <div className="rounded-xl border border-slate-300 bg-white px-6 py-4 text-center shadow-2xs">
-            <div className="text-xs font-black uppercase tracking-widest text-emerald-700">
-              WELCOME / FAIRTRADE BAZAAR
-            </div>
-            <p className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">
-              {displayState.welcomeMessage}
-            </p>
-          </div>
-
+        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col p-5 sm:p-7">
+          {!currentSlide && (
+            <p className="m-auto text-xl font-bold text-slate-700">レジ待機中</p>
+          )}
           {currentSlide && (
             <div
               key={currentSlide.id}
