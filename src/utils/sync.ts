@@ -1,6 +1,8 @@
 import Peer, { type DataConnection } from 'peerjs';
 import type {
   ConnectedDevice,
+  JanRequest,
+  JanResponse,
   CustomerDisplayState,
   PendingRegisterRequest,
   ScanFeedback,
@@ -290,6 +292,7 @@ const PEER_ICE_CONFIG: RTCConfiguration = {
 export type HostStatus = 'offline' | 'starting' | 'ready' | 'error';
 
 export interface SyncHostCallbacks {
+  onJanRequest?: (request: JanRequest, device: ConnectedDevice) => Promise<JanResponse>;
   onStatusChange: (status: HostStatus, error?: string) => void;
   onDevicesChange: (devices: ConnectedDevice[]) => void;
   onPendingApprovalsChange?: (pending: PendingRegisterRequest[]) => void;
@@ -692,6 +695,17 @@ export class PosSyncHost {
         });
         break;
       }
+      case 'JAN_REQUEST': {
+        const device = this.devices.get(senderId);
+        if (!this.isAuthorized(senderId) || device?.role !== 'scanner' || !this.callbacks.onJanRequest) return;
+        this.touchDevice(senderId);
+        const result = await this.callbacks.onJanRequest(msg.request, device)
+          .catch(() => ({ error: '登録結果を親機の商品管理で確認してください。' }));
+        if (this.isAuthorized(senderId) && this.devices.get(senderId)?.role === 'scanner') {
+          this.replyToClient(senderId, transport, { type: 'JAN_RESPONSE', requestId: msg.requestId, result });
+        }
+        break;
+      }
       case 'SCAN_BARCODE': {
         if (!this.isAuthorized(senderId)) {
           this.replyToClient(senderId, transport, {
@@ -935,6 +949,7 @@ interface PendingAck {
 }
 
 export class PosSyncClient {
+  private janReplies = new Map<string, (result: JanResponse) => void>();
   private roomCode: string;
   private role: ClientRole;
   private deviceName: string;
@@ -1322,6 +1337,8 @@ export class PosSyncClient {
         this.markConnected(transport);
         this.callbacks.onCustomerState?.(msg.state);
       }
+    } else if (msg.type === 'JAN_RESPONSE') {
+      this.janReplies.get(msg.requestId)?.(msg.result);
     } else if (msg.type === 'SCAN_RESULT') {
       const pending = this.pendingAcks.get(msg.requestId);
       if (pending) {
@@ -1400,6 +1417,27 @@ export class PosSyncClient {
     return requestId;
   }
 
+  requestJan(request: JanRequest): Promise<JanResponse> {
+    if (!this.activeTransport || this.authRejected || this.role !== 'scanner') {
+      return Promise.resolve({ error: '親機に接続してください。' });
+    }
+    const requestId = makeMsgId();
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.janReplies.get(requestId)?.({ error: '応答がありません。親機の接続と登録状態を確認してください。' });
+      }, request.action === 'bind' ? 190000 : 10000);
+      this.janReplies.set(requestId, (result) => {
+        clearTimeout(timer);
+        this.janReplies.delete(requestId);
+        resolve(result);
+      });
+      this.dispatchToHost({
+        msgId: makeMsgId(), senderId: this.clientId, target: 'host',
+        payload: { type: 'JAN_REQUEST', requestId, request },
+      });
+    });
+  }
+
   sendUndoScan(opts: { productId?: string; jan?: string }): string | null {
     if (!this.activeTransport || this.authRejected) return null;
     const requestId = `undo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1423,6 +1461,7 @@ export class PosSyncClient {
   }
 
   disconnect(): void {
+    this.janReplies.forEach((reply) => reply({ error: '親機との接続が終了しました。' }));
     // Notify host immediately on local/peer channels so closed tabs don't remain as ghost devices
     if (!this.destroyed && (this.activeTransport === 'local' || this.activeTransport === 'peer')) {
       const bye: WireEnvelope = {

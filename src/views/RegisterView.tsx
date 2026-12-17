@@ -9,6 +9,8 @@ import {
   Delete,
   LayoutGrid,
   LockKeyhole,
+  Maximize2,
+  Minimize2,
   Minus,
   MonitorSmartphone,
   Package,
@@ -156,6 +158,7 @@ export function RegisterView({
   onOpenAdminWithJan,
 }: RegisterViewProps) {
   const [scanning, setScanning] = useState(false);
+  const [largePreview, setLargePreview] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   useScreenAwake(cameraOpen || hostSync.devices.length > 0);
   const [pairingOpen, setPairingOpen] = useState<boolean>(false);
@@ -563,7 +566,7 @@ export function RegisterView({
           </label>
         </header>
         <main className={'pos-work ' + (paying ? 'paying' : mobileCart ? 'show-cart' : '')}>
-          <section className="pos-catalog" hidden={paying}>
+          <section className={scanning ? 'pos-catalog is-scanning' : 'pos-catalog'} hidden={paying}>
             <form className="pos-row" onSubmit={handleManualSubmit}>
               <div className="pos-search">
                 <button aria-label="検索して追加">
@@ -575,7 +578,10 @@ export function RegisterView({
                   aria-label="商品検索"
                   placeholder="商品名・品番・JANで検索"
                   value={manualInput}
-                  onChange={(e) => setManualInput(e.target.value)}
+                  onChange={(e) => {
+                    setLargePreview(false);
+                    setManualInput(e.target.value);
+                  }}
                 />
               </div>
               <div className="pos-switch" role="group" aria-label="商品入力">
@@ -598,7 +604,7 @@ export function RegisterView({
                 </button>
               </div>
             </form>
-            <div className="pos-row pos-tabs">
+            <div className="pos-row pos-tabs" hidden={scanning && largePreview}>
               <div className="no-scrollbar">
                 {['よく使う', 'すべて', 'チョコ', 'ドライフルーツ', 'コーヒー', '雑貨'].map((t) => (
                   <button
@@ -621,7 +627,7 @@ export function RegisterView({
                 <SlidersHorizontal size={19} />
               </button>
             </div>
-            {filters && (
+            {filters && !(scanning && largePreview) && (
               <div className="pos-filters">
                 <select
                   aria-label="仕入先"
@@ -675,11 +681,17 @@ export function RegisterView({
                   />
                 </div>
                 <div className="pos-row spread pos-camera-info">
-                  {scanning ? 'カメラ読取中' : '読取停止中'}
+                  {scanning ? (
+                    <button type="button" onClick={() => setLargePreview((v) => !v)}>
+                      {largePreview ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                      {largePreview ? '一覧に戻す' : '拡大'}
+                    </button>
+                  ) : '読取停止中'}
                   <button
                     onClick={() => {
                       setScanning(false);
                       setCameraOpen(false);
+                      setLargePreview(false);
                     }}
                   >
                     <CameraOff size={16} />
@@ -688,7 +700,7 @@ export function RegisterView({
                 </div>
               </>
             )}
-            <div className="pos-list" ref={listRef}>
+            <div className="pos-list" ref={listRef} hidden={scanning && largePreview}>
               <div className="pos-products">
                 {filteredProducts.map((p) => {
                   const count = cartQtyMap.get(p.id) ?? 0;

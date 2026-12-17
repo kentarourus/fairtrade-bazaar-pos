@@ -317,7 +317,18 @@ export interface PendingRegisterRequest {
   transport: 'peer' | 'local' | 'relay';
 }
 
+export type JanCandidate = Pick<Product, 'id' | 'name' | 'productCode' | 'price'>;
+export type JanRequest =
+  | { action: 'search'; jan: string; query: string; offset: number }
+  | { action: 'bind'; jan: string; productId: string };
+export type JanResponse =
+  | { error: string }
+  | { items: JanCandidate[]; more: boolean }
+  | { saved: string };
+
 export type SyncMessage =
+  | { type: 'JAN_REQUEST'; requestId: string; request: JanRequest }
+  | { type: 'JAN_RESPONSE'; requestId: string; result: JanResponse }
   | {
       type: 'HELLO';
       role: 'scanner' | 'customer' | 'register' | 'dashboard';

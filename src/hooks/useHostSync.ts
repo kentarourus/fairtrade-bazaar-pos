@@ -3,8 +3,19 @@ import type { ConnectedDevice, PendingRegisterRequest, ScanFeedback } from '../t
 import type { PosStore } from './usePosStore';
 import { PosSyncHost, type HostStatus } from '../utils/sync';
 import { getActiveSessionPassword } from '../utils/sessionCrypto';
+import { checkRegistration } from '../utils/janRegistration';
+
+interface JanApproval {
+  productId: string;
+  name: string;
+  jan: string;
+  device: string;
+  decide: (allow: boolean) => void;
+}
 
 export interface HostSyncController {
+  janApproval: JanApproval | null;
+  janQueueSize: number;
   enabled: boolean;
   setEnabled: (next: boolean) => void;
   status: HostStatus;
@@ -39,6 +50,9 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
   }, []);
 
   const hostRef = useRef<PosSyncHost | null>(null);
+  const live = useRef(store);
+  live.current = store;
+  const [approvals, setApprovals] = useState<JanApproval[]>([]);
   const customerStateRef = useRef(store.customerDisplayState);
   customerStateRef.current = store.customerDisplayState;
   const addProductByJanRef = useRef(store.addProductByJan);
@@ -88,12 +102,65 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
         message: '支払い中です。商品選択に戻ってから読み取ってください。',
       };
     };
+    // Reserve the product and JAN until persistence finishes. Only the head can be approved.
+    const queue = new Map<string, JanApproval>();
+    let stopped = false;
+    const refresh = () => { if (!stopped) setApprovals(Array.from(queue.values())); };
+    let connected: ConnectedDevice[] = [];
     const host = new PosSyncHost(store.roomCode, {
+      onJanRequest: async (request, device) => {
+        const allowed = () => live.current.sessionUnlocked && live.current.isAdminAuthorized &&
+          !blockedFeedback(request.jan) && connected.some(d => d.peerId === device.peerId && d.role === 'scanner');
+        if (!allowed()) return { error: '管理者の親機で会計を終了してから登録してください。' };
+        const target = checkRegistration(live.current.products, request);
+        if (!('id' in target)) return target;
+        if (queue.has(device.peerId)) return { error: 'この端末は承認待ちです。' };
+        for (const pending of queue.values()) {
+          if (pending.jan === request.jan || pending.productId === target.id) {
+            return { error: '同じ商品またはJANを別の端末が申請中です。' };
+          }
+        }
+        try {
+          const approved = await new Promise<boolean>((resolve) => {
+            let decided = false;
+            const decide = (allow: boolean) => {
+              if (decided || (allow && queue.values().next().value !== entry)) return;
+              decided = true;
+              window.clearTimeout(timer);
+              resolve(allow);
+            };
+            const entry = {
+              name: target.name, productId: target.id, jan: request.jan,
+              device: device.deviceName + '・' + device.peerId.slice(-4), decide,
+            };
+            const timer = window.setTimeout(() => decide(false), 180000);
+            queue.set(device.peerId, entry);
+            refresh();
+          });
+          if (!approved || !allowed() || hostRef.current !== host) {
+            return { error: '登録は承認されませんでした。' };
+          }
+          const latest = checkRegistration(live.current.products, request);
+          if (!('id' in latest)) return latest;
+          if (latest.name !== target.name) return { error: '商品名が変更されました。選び直してください。' };
+          await live.current.saveProduct({ ...latest, jan: request.jan });
+          return { saved: latest.name };
+        } finally {
+          queue.delete(device.peerId);
+          refresh();
+        }
+      },
       onStatusChange: (st, err) => {
         setStatus(st);
         setError(err);
       },
-      onDevicesChange: (list) => setDevices(list),
+      onDevicesChange: (list) => {
+        connected = list;
+        for (const [id, pending] of queue) {
+          if (!list.some(d => d.peerId === id && d.role === 'scanner')) pending.decide(false);
+        }
+        setDevices(list);
+      },
       onPendingApprovalsChange: (list) => setPendingApprovals(list),
       onRemoteScan: (jan, _reqId, deviceName, reply, quantity) => {
         const fb = blockedFeedback(jan) ?? addProductByJanRef.current(jan, { playSound: true, quantity });
@@ -122,6 +189,9 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
     host.start();
 
     return () => {
+      stopped = true;
+      queue.forEach(pending => pending.decide(false));
+      setApprovals([]);
       host.stop();
       if (hostRef.current === host) hostRef.current = null;
     };
@@ -170,6 +240,8 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
   );
 
   return {
+    janApproval: approvals[0] ?? null,
+    janQueueSize: approvals.length,
     enabled,
     setEnabled,
     status,

@@ -411,6 +411,24 @@ function PosApp() {
     <>
       {renderGlobalBanners()}
       {body}
+      {hostSync.janApproval && store.isAdminAuthorized && (
+        <dialog
+          key={hostSync.janApproval.jan}
+          ref={el => { if (el && !el.open) el.showModal(); }}
+          onCancel={() => hostSync.janApproval?.decide(false)}
+          aria-label="バーコード登録の確認"
+          className="m-auto w-96 max-w-[94vw] rounded-2xl p-6 text-slate-900 backdrop:bg-black/50"
+        >
+          <h2 className="text-lg font-bold">バーコード登録の確認（{hostSync.janQueueSize}件待ち）</h2>
+          <p className="mt-2 text-sm">{hostSync.janApproval.device} からの申請</p>
+          <p className="mt-4 font-bold">{hostSync.janApproval.name}</p>
+          <p className="my-2 font-mono text-xl">{hostSync.janApproval.jan}</p>
+          <div className="mt-5 flex gap-3">
+            <button className="flex-1 rounded-xl border py-3" onClick={() => hostSync.janApproval?.decide(false)}>拒否</button>
+            <button className="flex-1 rounded-xl bg-emerald-800 py-3 font-bold text-white" onClick={() => hostSync.janApproval?.decide(true)}>登録を承認</button>
+          </div>
+        </dialog>
+      )}
       {renderAdminElevationModal()}
     </>
   );

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { CustomerDisplayState, Product, ScanFeedback } from '../types';
 import { BarcodeScanner } from '../components/BarcodeScanner';
+import { JanRegistration } from '../components/JanRegistration';
 import { createBazaarCatalogProducts } from '../utils/catalogImages';
 import {
   normalizeRoomCode,
@@ -30,7 +31,7 @@ import {
   type ClientStatus,
   type TransportKind,
 } from '../utils/sync';
-import { normalizeJan } from '../utils/jan';
+import { isValidJan, normalizeJan } from '../utils/jan';
 import {
   getScannerSoundPreset,
   playBeepError,
@@ -88,6 +89,9 @@ export function ScannerView({
   const [status, setStatus] = useState<ClientStatus>('disconnected');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [manualPause, setManualPause] = useState(false);
+  const [registerJan, setRegisterJan] = useState<string | null>(null);
+  const [waitingForApproval, setWaitingForApproval] = useState(false);
+  const registering = registerJan !== null;
   const [paymentPaused, setPaymentPaused] = useState(false);
   const awake = useScreenAwake(status === 'connected' || status === 'reconnecting');
   const [statusError, setStatusError] = useState<string | undefined>(undefined);
@@ -418,7 +422,7 @@ export function ScannerView({
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-3 p-3 sm:p-4">
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 p-3 sm:p-4">
         {!activeRoom ? (
           <div className="my-auto space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
             <div className="text-center">
@@ -520,7 +524,8 @@ export function ScannerView({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveRoom('')}
+                disabled={waitingForApproval}
+                onClick={() => { setRegisterJan(null); setActiveRoom(''); }}
                 className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
               >
                 接続変更
@@ -540,6 +545,22 @@ export function ScannerView({
               </div>
             )}
 
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-sm font-bold text-slate-900">
+              <button aria-pressed={!registering} disabled={waitingForApproval}
+                className="rounded-lg aria-pressed:bg-emerald-800 aria-pressed:text-white"
+                onClick={() => {
+                  if (!registering) return;
+                  setManualPause(true);
+                  setRegisterJan(null);
+                  setLastFeedback(null);
+                }}>会計スキャン</button>
+              <button aria-pressed={registering} disabled={paymentPaused || status !== 'connected'}
+                className="rounded-lg aria-pressed:bg-emerald-800 aria-pressed:text-white"
+                onClick={() => {
+                  if (!registering) setRegisterJan('');
+                }}>バーコード登録</button>
+            </div>
+            {!registering && <>
             {/* Item 10: Quantity Selector Bar before Scan */}
             <div className="reader-quantity flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
               <span className="text-xs font-bold text-slate-300">次の数量</span>
@@ -608,17 +629,25 @@ export function ScannerView({
                 {manualPause ? '読み取りを再開' : '読み取りを一時停止'}
               </button>
             </div>
+            </>}
             {/* Main JAN Camera Scanner */}
+            <div className="-mx-3 sm:mx-0" hidden={!!registerJan}>
             {status === 'connected' || status === 'reconnecting' ? (
               <BarcodeScanner
                 mode="jan"
                 active
-                paused={manualPause || paymentPaused || status !== 'connected'}
+                paused={(registering ? !!registerJan : manualPause) || paymentPaused || status !== 'connected'}
                 cooldownMs={1400}
-                onDetected={(jan) => handleJanDetected(jan)}
+                onDetected={(jan) => {
+                  if (paymentPaused || status !== 'connected') return;
+                  if (registering) {
+                    setRegisterJan(current => current === '' ? normalizeJan(jan) : current);
+                  } else if (!manualPause) handleJanDetected(jan);
+                }}
                 flashState={flashState}
                 overlayMessage={
                   paymentPaused ? '支払い中・読み取り一時停止' :
+                  registering ? '登録するJANを読み取ってください' :
                   manualPause ? '接続を保ったまま待機しています' :
                   status !== 'connected' ? '再接続中・読み取り一時停止' :
                   scanQuantity > 1
@@ -655,6 +684,12 @@ export function ScannerView({
               </div>
             )}
 
+            </div>
+            {registering ? (
+              <JanRegistration key={registerJan} client={clientRef.current} jan={registerJan}
+                capture={setRegisterJan} waiting={waitingForApproval} setWaiting={setWaitingForApproval}
+                disabled={paymentPaused || status !== 'connected'} />
+            ) : <>
             {/* Item 10: Prominent Last Scanned Product Card with "+1 More" & "Undo Last" */}
             {lastAddedItem && (
               <div className="rounded-xl border-2 border-emerald-500/70 bg-emerald-950/70 p-3.5">
@@ -721,6 +756,11 @@ export function ScannerView({
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-black">
                     {lastFeedback.message}
+                    {lastFeedback.status === 'not_found' && isValidJan(lastFeedback.jan) && (
+                      <button className="mt-2 block rounded-lg bg-white px-4 text-emerald-900"
+                        disabled={paymentPaused || status !== 'connected'}
+                        onClick={() => setRegisterJan(lastFeedback.jan)}>このJANを登録</button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -880,6 +920,7 @@ export function ScannerView({
                 </div>
               </div>
             )}
+            </>}
           </>
         )}
       </main>
