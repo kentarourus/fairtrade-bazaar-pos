@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { expect, it, vi } from 'vitest';
 import { AdminView } from '../src/views/AdminView';
 import { PreOpenCheckView } from '../src/views/PreOpenCheckView';
+import { RegisterView } from '../src/views/RegisterView';
 import { DEFAULT_SETTINGS } from '../src/data/presets';
 import { createBazaarCatalogProducts } from '../src/utils/catalogImages';
 import type { PosStore } from '../src/hooks/usePosStore';
@@ -21,9 +22,27 @@ function fixture() {
     isAdminAuthorized: true,
     pendingOutboxCount: 0,
     unsyncedSalesCount: 0,
+    roomCode: '2026',
+    cart: [],
+    totalAmount: 0,
+    totalCount: 0,
+    lastCompletedSale: null,
+    lastFeedback: null,
+    setTenderPreview: vi.fn(),
   } as unknown as PosStore;
-  const hostSync = { enabled: true, devices: [] } as unknown as HostSyncController;
+  const hostSync = {
+    enabled: true,
+    status: 'ready',
+    devices: [],
+    pendingApprovals: [],
+    lastRemoteFlash: 'idle',
+    setEnabled: vi.fn(),
+    approveRegister: vi.fn(),
+    rejectRegister: vi.fn(),
+    kickDevice: vi.fn(),
+  } as unknown as HostSyncController;
   const container = document.createElement('div');
+  document.body.appendChild(container);
   const root = createRoot(container);
   const click = (text: string) => {
     const button = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -68,6 +87,7 @@ it('管理の商品検索は全角品番と仕入先・分類の組み合わせ�
     expect(cards()).toHaveLength(store.products.length);
   } finally {
     root.unmount();
+    container.remove();
   }
 });
 
@@ -93,7 +113,48 @@ it('開店前チェックで未確認だけを表示し、すべてに戻して�
     click('すべて');
     expect(bar.value).toBe(passed);
     expect(container.querySelectorAll('.check-list>div')).toHaveLength(8);
+
+    // 開店前チェックの照合テストも全角品番入力に対応する
+    const scanInput = container.querySelector<HTMLInputElement>('input[aria-label="照合するJANまたは品番"]')!;
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    flushSync(() => {
+      setVal.call(scanInput, '０７８７５１');
+      scanInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    click('照合テスト');
+    expect(container.textContent).toContain('照合OK：「板チョコ ミルク」');
   } finally {
     root.unmount();
+    container.remove();
+  }
+});
+
+it('レジ画面の商品検索も全角品番・全角英字に対応して対象商品を絞り込める', () => {
+  const { store, hostSync, container, root } = fixture();
+  try {
+    flushSync(() =>
+      root.render(
+        createElement(RegisterView, {
+          store,
+          hostSync,
+          onGoHome: vi.fn(),
+          onLock: vi.fn(),
+          onOpenDashboard: vi.fn(),
+          onOpenAdminWithJan: vi.fn(),
+        }),
+      ),
+    );
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="商品検索"]')!;
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    flushSync(() => {
+      setVal.call(search, '０７８７５１');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const tiles = container.querySelectorAll('.pos-products article');
+    expect(tiles).toHaveLength(1);
+    expect(tiles[0].textContent).toContain('板チョコ ミルク');
+  } finally {
+    root.unmount();
+    container.remove();
   }
 });

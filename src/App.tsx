@@ -15,6 +15,7 @@ import { CloudReceiptView } from './views/CloudReceiptView';
 import { readCloudReceiptFromLocation } from './utils/cloudReceipt';
 import { normalizeRoomCode } from './utils/sync';
 import { getActiveSessionPassword } from './utils/sessionCrypto';
+import { playScanCapture } from './utils/sound';
 
 function readInitialRoute(): { mode: AppMode; room: string; channelId?: string } {
   const params = new URLSearchParams(window.location.search);
@@ -413,19 +414,55 @@ function PosApp() {
       {body}
       {hostSync.janApproval && store.isAdminAuthorized && (
         <dialog
-          key={hostSync.janApproval.jan}
-          ref={el => { if (el && !el.open) el.showModal(); }}
+          key={hostSync.janApproval.id}
+          ref={(el) => {
+            if (el && !el.open) {
+              playScanCapture(store.settings.soundEnabled);
+              el.showModal();
+            }
+          }}
           onCancel={() => hostSync.janApproval?.decide(false)}
           aria-label="バーコード登録の確認"
-          className="m-auto w-96 max-w-[94vw] rounded-2xl p-6 text-slate-900 backdrop:bg-black/50"
+          className="m-auto w-96 max-w-[94vw] rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl backdrop:bg-black/50"
         >
           <h2 className="text-lg font-bold">バーコード登録の確認（{hostSync.janQueueSize}件待ち）</h2>
-          <p className="mt-2 text-sm">{hostSync.janApproval.device} からの申請</p>
-          <p className="mt-4 font-bold">{hostSync.janApproval.name}</p>
-          <p className="my-2 font-mono text-xl">{hostSync.janApproval.jan}</p>
+          <p className="mt-1.5 text-xs text-slate-600">{hostSync.janApproval.device} からの申請</p>
+          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+            {(hostSync.janApproval.company || hostSync.janApproval.productCode) && (
+              <div className="text-xs font-bold text-slate-500">
+                {[
+                  hostSync.janApproval.company,
+                  hostSync.janApproval.productCode && `#${hostSync.janApproval.productCode}`,
+                ]
+                  .filter(Boolean)
+                  .join(' ・ ')}
+              </div>
+            )}
+            <p className="mt-0.5 text-base font-black text-slate-900">{hostSync.janApproval.name}</p>
+            {hostSync.janApproval.price !== undefined && (
+              <p className="tabular-nums mt-0.5 text-sm font-bold text-emerald-800">
+                ¥{hostSync.janApproval.price.toLocaleString()}
+              </p>
+            )}
+            <p className="mt-2 rounded-lg bg-white px-2.5 py-1.5 font-mono text-lg font-bold tracking-wider text-slate-900">
+              {hostSync.janApproval.jan}
+            </p>
+          </div>
           <div className="mt-5 flex gap-3">
-            <button className="flex-1 rounded-xl border py-3" onClick={() => hostSync.janApproval?.decide(false)}>拒否</button>
-            <button className="flex-1 rounded-xl bg-emerald-800 py-3 font-bold text-white" onClick={() => hostSync.janApproval?.decide(true)}>登録を承認</button>
+            <button
+              type="button"
+              className="flex-1 rounded-xl border border-slate-300 bg-white py-3 font-bold text-slate-700 hover:bg-slate-50"
+              onClick={() => hostSync.janApproval?.decide(false)}
+            >
+              拒否
+            </button>
+            <button
+              type="button"
+              className="flex-1 rounded-xl bg-emerald-800 py-3 font-bold text-white hover:bg-emerald-900"
+              onClick={() => hostSync.janApproval?.decide(true)}
+            >
+              登録を承認
+            </button>
           </div>
         </dialog>
       )}

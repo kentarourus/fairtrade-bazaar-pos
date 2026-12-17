@@ -34,19 +34,27 @@ export function BarcodeScanner({
 }: BarcodeScannerProps) {
   // Pause decoding without tearing down the MediaStream or reopening permissions.
   const pauseRef = useRef(paused);
+  const pausedAtRef = useRef<number | null>(paused ? Date.now() : null);
   const generation = useRef(0);
+  const lastScanRef = useRef('');
   useEffect(() => {
+    if (paused && !pauseRef.current) {
+      pausedAtRef.current = Date.now();
+    } else if (!paused && pauseRef.current) {
+      if (pausedAtRef.current !== null && Date.now() - pausedAtRef.current >= cooldownMs) {
+        lastScanRef.current = '';
+      }
+      pausedAtRef.current = null;
+    }
     pauseRef.current = paused;
     generation.current++;
     if (!paused && videoRef.current?.srcObject) void videoRef.current.play().catch(() => {});
-  }, [paused]);
+  }, [paused, cooldownMs]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const onDetectedRef = useRef(onDetected);
   onDetectedRef.current = onDetected;
-
-  const lastScanRef = useRef('');
 
   const [cameraReady, setCameraReady] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -283,7 +291,7 @@ export function BarcodeScanner({
             <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-br-lg border-b-4 border-r-4 border-amber-300" />
 
             {mode === 'jan' && !paused && (
-              <div className="animate-scan-line h-0.5 w-[90%] rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]" />
+              <div aria-hidden="true" className="scan-line" data-state={flashState} />
             )}
           </div>
           {(overlayMessage || mode === 'qr') && (

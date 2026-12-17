@@ -53,6 +53,12 @@ describe('リーダーの待機と再開', () => {
       render(false);
       await vi.advanceTimersByTimeAsync(450);
       expect(detected).toHaveBeenCalledTimes(1);
+      // 支払い画面などで cooldownMs(1400ms) 以上一時停止した後は、次のお客様が同じ商品を最初に出しても即座に読み取れる
+      render(true);
+      await vi.advanceTimersByTimeAsync(1500);
+      render(false);
+      await vi.advanceTimersByTimeAsync(450);
+      expect(detected).toHaveBeenCalledTimes(2);
       expect(getUserMedia).toHaveBeenCalledTimes(1);
       expect(stop).not.toHaveBeenCalled();
     } finally {

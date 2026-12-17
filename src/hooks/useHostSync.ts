@@ -6,7 +6,11 @@ import { getActiveSessionPassword } from '../utils/sessionCrypto';
 import { checkRegistration } from '../utils/janRegistration';
 
 interface JanApproval {
+  id: string;
   productId: string;
+  productCode?: string;
+  company?: string;
+  price?: number;
   name: string;
   jan: string;
   device: string;
@@ -109,9 +113,23 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
     let connected: ConnectedDevice[] = [];
     const host = new PosSyncHost(store.roomCode, {
       onJanRequest: async (request, device) => {
-        const allowed = () => live.current.sessionUnlocked && live.current.isAdminAuthorized &&
-          !blockedFeedback(request.jan) && connected.some(d => d.peerId === device.peerId && d.role === 'scanner');
-        if (!allowed()) return { error: '管理者の親機で会計を終了してから登録してください。' };
+        const checkAccessError = (): string | null => {
+          if (!live.current.sessionUnlocked) {
+            return '親機がロックされています。親機でログインしてから登録してください。';
+          }
+          if (!live.current.isAdminAuthorized) {
+            return '親機で管理者認証を行ってから登録してください。';
+          }
+          if (blockedFeedback(request.jan)) {
+            return '親機が支払い処理中です。会計完了後に登録してください。';
+          }
+          if (!connected.some((d) => d.peerId === device.peerId && d.role === 'scanner')) {
+            return 'スキャナー接続を確認してから登録してください。';
+          }
+          return null;
+        };
+        const initialErr = checkAccessError();
+        if (initialErr) return { error: initialErr };
         const target = checkRegistration(live.current.products, request);
         if (!('id' in target)) return target;
         if (queue.has(device.peerId)) return { error: 'この端末は承認待ちです。' };
@@ -129,15 +147,22 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
               window.clearTimeout(timer);
               resolve(allow);
             };
-            const entry = {
-              name: target.name, productId: target.id, jan: request.jan,
-              device: device.deviceName + '・' + device.peerId.slice(-4), decide,
+            const entry: JanApproval = {
+              id: crypto.randomUUID(),
+              name: target.name,
+              productId: target.id,
+              productCode: target.productCode,
+              company: target.company,
+              price: target.price,
+              jan: request.jan,
+              device: device.deviceName + '・' + device.peerId.slice(-4),
+              decide,
             };
             const timer = window.setTimeout(() => decide(false), 180000);
             queue.set(device.peerId, entry);
             refresh();
           });
-          if (!approved || !allowed() || hostRef.current !== host) {
+          if (!approved || checkAccessError() !== null || hostRef.current !== host) {
             return { error: '登録は承認されませんでした。' };
           }
           const latest = checkRegistration(live.current.products, request);

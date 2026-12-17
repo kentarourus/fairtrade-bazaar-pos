@@ -29,20 +29,27 @@
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes scan-line {
-  0%,
-  100% {
-    transform: translateY(-40px);
-    opacity: 0.75;
-  }
-  50% {
-    transform: translateY(40px);
-    opacity: 1;
-  }
+.scan-line {
+  width: 90%;
+  height: 2px;
+  border-radius: 999px;
+  color: #ff4558;
+  background: currentColor;
+  box-shadow: 0 0 5px currentColor;
 }
 
-.animate-scan-line {
-  animation: scan-line 2s ease-in-out infinite;
+.scan-line[data-state='ok'] {
+  color: #34ef98;
+}
+
+@keyframes scan-error {
+  50% { opacity: 0.15; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .scan-line[data-state='error'] {
+    animation: scan-error 240ms ease-in-out 2;
+  }
 }
 
 @keyframes pop-in {
@@ -462,9 +469,6 @@
   object-fit: contain;
   mix-blend-mode: multiply;
 }
-.pos-product .pos-photo img {
-  transform: rotate(-8deg);
-}
 .pos-product strong {
   margin: 6px 4px 0;
   font-size: 15px;
@@ -721,11 +725,15 @@
   flex-wrap: wrap;
 }
 .pos-customer-head button {
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 50%;
   background: #e4ecdf;
   color: #10483c;
+}
+.pos-customer-head button:hover {
+  background: #d2e3cb;
 }
 .pos-display {
   display: grid;

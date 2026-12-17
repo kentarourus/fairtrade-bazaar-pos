@@ -7,13 +7,11 @@ import {
   ChevronUp,
   Home,
   Package,
-  Plus,
   QrCode,
   RefreshCw,
   ScanBarcode,
   Send,
   ShoppingCart,
-  Undo2,
   Volume2,
   VolumeX,
   Wifi,
@@ -98,8 +96,6 @@ export function ScannerView({
   const [pendingAckCount, setPendingAckCount] = useState<number>(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
-  // Item 10: Quantity multiplier selector (x1 / x2 / x3 / x5)
-  const [scanQuantity, setScanQuantity] = useState<number>(1);
   const [soundPreset, setSoundPreset] = useState<ScannerSoundPreset>(() => getScannerSoundPreset());
 
   const [hostSummary, setHostSummary] = useState<{
@@ -132,15 +128,15 @@ export function ScannerView({
   }, [shaplaProducts]);
 
   const filteredShaplaProducts = useMemo(() => {
-    const q = shaplaQuery.trim().toLowerCase();
+    const q = shaplaQuery.normalize('NFKC').trim().toLowerCase();
     return shaplaProducts.filter((p) => {
       if (shaplaGroup !== 'すべて' && (p.group || 'その他') !== shaplaGroup) return false;
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
-        (p.variant || '').toLowerCase().includes(q) ||
-        (p.productCode || '').toLowerCase().includes(q) ||
-        p.group.toLowerCase().includes(q)
+        p.name.normalize('NFKC').toLowerCase().includes(q) ||
+        (p.variant || '').normalize('NFKC').toLowerCase().includes(q) ||
+        (p.productCode || '').normalize('NFKC').toLowerCase().includes(q) ||
+        p.group.normalize('NFKC').toLowerCase().includes(q)
       );
     });
   }, [shaplaProducts, shaplaGroup, shaplaQuery]);
@@ -148,11 +144,9 @@ export function ScannerView({
   const clientRef = useRef<PosSyncClient | null>(null);
   const soundRef = useRef(soundEnabled);
   const soundPresetRef = useRef<ScannerSoundPreset>(soundPreset);
-  const scanQuantityRef = useRef(scanQuantity);
   const onKickedRef = useRef(onKicked);
   soundRef.current = soundEnabled;
   soundPresetRef.current = soundPreset;
-  scanQuantityRef.current = scanQuantity;
   onKickedRef.current = onKicked;
 
   // Automatically unlock mobile Web Audio (iOS Safari / Android Chrome) on the very first touch or key press
@@ -223,7 +217,14 @@ export function ScannerView({
           setPaymentPaused(state.phase === 'completed' || state.tenderPreview !== undefined);
           if (state.phase !== 'scanning') {
             setLastAddedItem(null);
-            setScanQuantity(1);
+          } else {
+            setLastAddedItem(prev => {
+              if (!prev) return null;
+              const item = state.cart.find(row => row.productId === prev.productId);
+              if (!item) return null;
+              if (item.quantity === prev.cartQuantity) return prev;
+              return { ...prev, cartQuantity: item.quantity, remainingStock: undefined };
+            });
           }
           setHostSummary({
             bazaarName: state.bazaarName,
@@ -240,8 +241,6 @@ export function ScannerView({
             playBeepOk(soundRef.current, soundPresetRef.current);
             vibrate(40);
             setFlashState('ok');
-            // Reset multiplier back to 1 after multi-qty scan to avoid accidental repeat
-            if (scanQuantityRef.current > 1) setScanQuantity(1);
           } else if (fb.status === 'undone') {
             playBeepUndo(soundRef.current);
             vibrate([25, 25, 25]);
@@ -309,13 +308,12 @@ export function ScannerView({
     }
   }, []);
 
-  const handleJanDetected = useCallback((jan: string, overrideQty?: number) => {
+  const handleJanDetected = useCallback((jan: string) => {
     const clean = normalizeJan(jan);
     if (paymentPaused || !clean || !clientRef.current) return;
     unlockAudio();
     playScanCapture(soundRef.current);
-    const qty = overrideQty ?? scanQuantityRef.current;
-    const reqId = clientRef.current.sendBarcode(clean, qty);
+    const reqId = clientRef.current.sendBarcode(clean);
     if (!reqId) {
       playBeepError(soundRef.current);
       vibrate([90, 50, 90]);
@@ -323,21 +321,6 @@ export function ScannerView({
       window.setTimeout(() => setFlashState('idle'), 500);
     }
   }, [paymentPaused]);
-
-  const handleRepeatLast = () => {
-    if (!lastAddedItem?.jan || !clientRef.current) return;
-    unlockAudio();
-    handleJanDetected(lastAddedItem.jan, 1);
-  };
-
-  const handleUndoLast = () => {
-    if (paymentPaused || !lastAddedItem || !clientRef.current) return;
-    unlockAudio();
-    clientRef.current.sendUndoScan({
-      productId: lastAddedItem.productId,
-      jan: lastAddedItem.jan,
-    });
-  };
 
   const handleManualSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -356,7 +339,7 @@ export function ScannerView({
           <button
             type="button"
             onClick={onGoHome}
-            className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
+            className="inline-flex items-center justify-center rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
             aria-label="メニュー / ロックへ戻る"
           >
             <Home className="h-4 w-4" />
@@ -546,46 +529,20 @@ export function ScannerView({
             )}
 
             <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-sm font-bold text-slate-900">
-              <button aria-pressed={!registering} disabled={waitingForApproval}
-                className="rounded-lg aria-pressed:bg-emerald-800 aria-pressed:text-white"
+              <button type="button" aria-pressed={!registering} disabled={waitingForApproval}
+                className="rounded-lg py-2 aria-pressed:bg-emerald-800 aria-pressed:text-white"
                 onClick={() => {
                   if (!registering) return;
-                  setManualPause(true);
                   setRegisterJan(null);
                   setLastFeedback(null);
                 }}>会計スキャン</button>
-              <button aria-pressed={registering} disabled={paymentPaused || status !== 'connected'}
-                className="rounded-lg aria-pressed:bg-emerald-800 aria-pressed:text-white"
+              <button type="button" aria-pressed={registering} disabled={paymentPaused || status !== 'connected'}
+                className="rounded-lg py-2 aria-pressed:bg-emerald-800 aria-pressed:text-white"
                 onClick={() => {
                   if (!registering) setRegisterJan('');
                 }}>バーコード登録</button>
             </div>
             {!registering && <>
-            {/* Item 10: Quantity Selector Bar before Scan */}
-            <div className="reader-quantity flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
-              <span className="text-xs font-bold text-slate-300">次の数量</span>
-              <div className="flex items-center gap-1.5">
-                {[1, 2, 3, 5].map((q) => (
-                  <button
-                    key={q}
-                    aria-pressed={scanQuantity === q}
-                    type="button"
-                    onClick={() => {
-                      unlockAudio();
-                      setScanQuantity(q);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
-                      scanQuantity === q
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                    }`}
-                  >
-                    ×{q}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {/* Scanner Sound Preset Selector & 1-Tap Audio Test */}
             {soundEnabled && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2">
@@ -641,7 +598,15 @@ export function ScannerView({
                 onDetected={(jan) => {
                   if (paymentPaused || status !== 'connected') return;
                   if (registering) {
-                    setRegisterJan(current => current === '' ? normalizeJan(jan) : current);
+                    const clean = normalizeJan(jan);
+                    if (!clean) return;
+                    setRegisterJan((current) => {
+                      if (current !== '') return current;
+                      unlockAudio();
+                      playScanCapture(soundRef.current);
+                      vibrate(35);
+                      return clean;
+                    });
                   } else if (!manualPause) handleJanDetected(jan);
                 }}
                 flashState={flashState}
@@ -649,10 +614,7 @@ export function ScannerView({
                   paymentPaused ? '支払い中・読み取り一時停止' :
                   registering ? '登録するJANを読み取ってください' :
                   manualPause ? '接続を保ったまま待機しています' :
-                  status !== 'connected' ? '再接続中・読み取り一時停止' :
-                  scanQuantity > 1
-                    ? `次の商品を「${scanQuantity}個まとめて」追加します`
-                    : undefined
+                  status !== 'connected' ? '再接続中・読み取り一時停止' : undefined
                 }
               />
             ) : (
@@ -686,11 +648,20 @@ export function ScannerView({
 
             </div>
             {registering ? (
-              <JanRegistration key={registerJan} client={clientRef.current} jan={registerJan}
-                capture={setRegisterJan} waiting={waitingForApproval} setWaiting={setWaitingForApproval}
-                disabled={paymentPaused || status !== 'connected'} />
+              <JanRegistration
+                key={registerJan}
+                client={clientRef.current}
+                jan={registerJan}
+                capture={setRegisterJan}
+                waiting={waitingForApproval}
+                setWaiting={setWaitingForApproval}
+                disabled={paymentPaused || status !== 'connected'}
+                onSaved={() => {
+                  playBeepOk(soundRef.current, soundPresetRef.current);
+                  vibrate(40);
+                }}
+              />
             ) : <>
-            {/* Item 10: Prominent Last Scanned Product Card with "+1 More" & "Undo Last" */}
             {lastAddedItem && (
               <div className="rounded-xl border-2 border-emerald-500/70 bg-emerald-950/70 p-3.5">
                 <div className="flex items-start justify-between gap-2">
@@ -708,26 +679,6 @@ export function ScannerView({
                         `（残在庫 ${lastAddedItem.remainingStock}）`}
                     </div>
                   </div>
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={paymentPaused || status !== 'connected'}
-                    onClick={handleRepeatLast}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-3 text-xs font-black text-white hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-40"
-                  >
-                    <Plus className="h-4 w-4" />
-                    同じ商品をもう1個
-                  </button>
-                  <button
-                    type="button"
-                    disabled={paymentPaused || status !== 'connected'}
-                    onClick={handleUndoLast}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 py-3 text-xs font-black text-slate-100 hover:bg-red-700 hover:border-red-500 active:scale-[0.98] disabled:opacity-40"
-                  >
-                    <Undo2 className="h-4 w-4" />
-                    直前の読取を取消
-                  </button>
                 </div>
               </div>
             )}
@@ -757,7 +708,7 @@ export function ScannerView({
                   <div className="text-sm font-black">
                     {lastFeedback.message}
                     {lastFeedback.status === 'not_found' && isValidJan(lastFeedback.jan) && (
-                      <button className="mt-2 block rounded-lg bg-white px-4 text-emerald-900"
+                      <button type="button" className="mt-2 block rounded-lg bg-white px-4 py-1.5 text-emerald-900"
                         disabled={paymentPaused || status !== 'connected'}
                         onClick={() => setRegisterJan(lastFeedback.jan)}>このJANを登録</button>
                     )}

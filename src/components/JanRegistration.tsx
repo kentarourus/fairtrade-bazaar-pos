@@ -10,9 +10,10 @@ interface Props {
   waiting: boolean;
   setWaiting: (value: boolean) => void;
   disabled: boolean;
+  onSaved?: () => void;
 }
 
-export function JanRegistration({ client, jan, capture, waiting, setWaiting, disabled }: Props) {
+export function JanRegistration({ client, jan, capture, waiting, setWaiting, disabled, onSaved }: Props) {
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
@@ -39,6 +40,9 @@ export function JanRegistration({ client, jan, capture, waiting, setWaiting, dis
     setResult(response);
     setSelected(undefined);
     setWaiting(false);
+    if ('saved' in response) {
+      onSaved?.();
+    }
   }
 
   const action = 'min-h-11 rounded-xl bg-emerald-800 px-4 font-bold text-white disabled:opacity-50';
@@ -47,13 +51,13 @@ export function JanRegistration({ client, jan, capture, waiting, setWaiting, dis
       {!jan ? (
         <form className="flex gap-2" onSubmit={e => { e.preventDefault(); capture(normalizeJan(input)); }}>
           <input type="text" inputMode="numeric" aria-label="登録するJAN" placeholder="JANを手入力" value={input}
-            onChange={e => setInput(e.target.value)} className="min-w-0 flex-1 rounded-xl border px-3 text-base" />
-          <button className={action} disabled={disabled || !input.trim()}>商品を選ぶ</button>
+            onChange={e => setInput(e.target.value)} className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 text-base" />
+          <button type="submit" className={action} disabled={disabled || !input.trim()}>商品を選ぶ</button>
         </form>
       ) : (
         <div className="flex items-center justify-between">
           <strong className="font-mono text-lg">{jan}</strong>
-          <button disabled={waiting} className="font-bold text-emerald-800" onClick={() => capture('')}>
+          <button type="button" disabled={waiting} className="rounded-lg px-2 py-1 font-bold text-emerald-800 hover:bg-emerald-50" onClick={() => capture('')}>
             {result && 'saved' in result ? '次の登録' : '読み直す'}
           </button>
         </div>
@@ -65,31 +69,31 @@ export function JanRegistration({ client, jan, capture, waiting, setWaiting, dis
         : result && 'saved' in result ? <p role="status" className="font-bold text-emerald-800">「{result.saved}」に登録しました。</p>
         : selected ? (
           <>
-            <p className="text-base font-bold">{selected.name}　¥{selected.price}</p>
-            <div className="flex justify-between">
-              <button onClick={() => setSelected(undefined)}>選び直す</button>
-              <button className={action} onClick={submit}>親機に登録申請</button>
+            <p className="text-base font-bold">{selected.name}　¥{selected.price.toLocaleString()}</p>
+            <div className="flex items-center justify-between gap-2">
+              <button type="button" className="rounded-xl border border-slate-300 px-3 py-2 font-bold text-slate-700 hover:bg-slate-50" onClick={() => setSelected(undefined)}>選び直す</button>
+              <button type="button" className={action} onClick={submit}>親機に登録申請</button>
             </div>
           </>
         ) : (
           <>
             <input type="search" aria-label="JAN未登録の商品を検索" placeholder="商品名・品番で検索（JAN未登録）"
               value={query} onChange={e => { setQuery(e.target.value); setOffset(0); setResult(undefined); }}
-              className="min-h-11 w-full rounded-xl border px-3 text-base" />
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-base" />
             {!result ? <p role="status">商品を検索中…</p>
-              : 'error' in result ? <div role="alert">{result.error} <button className="font-bold text-emerald-800" onClick={() => setRetry(v => v+1)}>再検索</button></div>
+              : 'error' in result ? <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-rose-50 px-3 py-2 text-rose-900"><span>{result.error}</span> <button type="button" className="font-bold text-emerald-800 underline" onClick={() => setRetry(v => v+1)}>再検索</button></div>
               : <>
                   {!result.items.length && <p>該当する未登録商品がありません。</p>}
                   {result.items.map(item => (
-                    <button key={item.id} className="flex w-full items-center justify-between gap-2 border-b border-slate-200 py-2 text-left"
+                    <button type="button" key={item.id} className="flex w-full items-center justify-between gap-2 border-b border-slate-200 py-2 text-left hover:bg-slate-50"
                       onClick={() => setSelected(item)}>
-                      <span>{item.name}<small className="block">{item.productCode}</small></span>
-                      <b>¥{item.price}</b>
+                      <span>{item.name}<small className="block text-slate-500">{item.productCode}</small></span>
+                      <b className="tabular-nums">¥{item.price.toLocaleString()}</b>
                     </button>
                   ))}
                   <div className="flex justify-between font-bold text-emerald-800">
-                    {offset > 0 && <button onClick={() => setOffset(offset - 8)}>前へ</button>}
-                    {result.more && <button onClick={() => setOffset(offset + 8)}>次へ</button>}
+                    {offset > 0 ? <button type="button" onClick={() => setOffset(offset - 8)}>前へ</button> : <span />}
+                    {result.more && <button type="button" onClick={() => setOffset(offset + 8)}>次へ</button>}
                   </div>
                 </>}
           </>

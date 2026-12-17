@@ -18,6 +18,7 @@ import type { PosStore } from '../hooks/usePosStore';
 import type { HostSyncController } from '../hooks/useHostSync';
 import type { AdminTab } from './AdminView';
 import { exportBackupJson, getBusinessDateString } from '../utils/csv';
+import { findScannedProduct } from '../utils/jan';
 import { getSheetWriteKey, pingSpreadsheet } from '../utils/sheets';
 
 interface PreOpenCheckViewProps {
@@ -62,12 +63,9 @@ export function PreOpenCheckView({
   const handleRunScanTest = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = scanTestInput.trim();
-    const hit = store.products.find(
-      (p) =>
-        (p.jan && p.jan === raw) ||
-        (p.productCode && p.productCode === raw) ||
-        (raw === '' && Boolean(p.jan))
-    );
+    const hit = raw
+      ? findScannedProduct(store.products, raw)
+      : store.products.find((p) => Boolean(p.jan));
     if (hit) {
       setScanTestedOk(true);
       setScanTestMsg(`照合OK：「${hit.name}」（¥${hit.price.toLocaleString()} / 在庫${hit.stock}）`);

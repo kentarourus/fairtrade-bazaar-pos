@@ -111,19 +111,6 @@
 .market-reader main button[aria-pressed='true']:hover {
   background: #bfe8af;
 }
-.market-reader main .reader-quantity {
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.market-reader main .reader-quantity button {
-  padding-inline: 9px;
-}
-.market-reader main .reader-quantity span {
-  font-size: 14px;
-}
-.market-reader main .reader-quantity > div {
-  margin-left: auto;
-}
 .market main .catalog-tools button,
 .market main .check-switch button {
   min-height: 42px;

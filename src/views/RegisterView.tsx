@@ -41,6 +41,7 @@ import { PairingModal } from '../components/PairingModal';
 import { ProductPhoto, yen } from '../components/BazaarDesign';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import { findScannedProduct, normalizeJan } from '../utils/jan';
+import { findMatchingProductForSaleItem } from '../utils/db';
 import { unlockAudio } from '../utils/sound';
 
 function productCategory(p: Product) {
@@ -183,7 +184,7 @@ export function RegisterView({
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    listRef.current?.scrollTo(0, 0);
+    if (listRef.current) listRef.current.scrollTop = 0;
   }, [category, manualInput, selectedCompany, selectedGroup]);
 
   function resetSearch() {
@@ -246,12 +247,12 @@ export function RegisterView({
       return;
     }
 
-    const q = raw.toLowerCase();
+    const q = raw.normalize('NFKC').toLowerCase();
     const matches = store.products.filter(
       (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.variant.toLowerCase().includes(q) ||
-        p.group.toLowerCase().includes(q) ||
+        p.name.normalize('NFKC').toLowerCase().includes(q) ||
+        p.variant.normalize('NFKC').toLowerCase().includes(q) ||
+        p.group.normalize('NFKC').toLowerCase().includes(q) ||
         (cleanDigits && (p.jan.endsWith(cleanDigits) || (p.productCode ?? '').includes(cleanDigits)))
     );
     if (matches.length === 1) {
@@ -267,7 +268,9 @@ export function RegisterView({
     for (const sale of store.sales) {
       if (sale.status !== 'completed') continue;
       for (const item of sale.items) {
-        soldCounts.set(item.productId, (soldCounts.get(item.productId) ?? 0) + item.quantity);
+        const matched = findMatchingProductForSaleItem(store.products, item);
+        const key = matched ? matched.id : item.productId;
+        soldCounts.set(key, (soldCounts.get(key) ?? 0) + item.quantity);
       }
     }
     const pinned = store.products.filter((p) => p.pinned);
@@ -319,7 +322,7 @@ export function RegisterView({
   }, [store.products, selectedCompany]);
 
   const filteredProducts = useMemo(() => {
-    const q = manualInput.trim().toLowerCase();
+    const q = manualInput.normalize('NFKC').trim().toLowerCase();
     const qDigits = normalizeJan(manualInput);
     const source = !q && category === 'よく使う' ? topProducts : store.products;
     return source.filter((p) => {
@@ -329,11 +332,11 @@ export function RegisterView({
       if (selectedGroup !== 'すべて' && (p.group || 'その他') !== selectedGroup) return false;
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
-        p.variant.toLowerCase().includes(q) ||
-        p.company.toLowerCase().includes(q) ||
-        p.group.toLowerCase().includes(q) ||
-        p.countryName.toLowerCase().includes(q) ||
+        p.name.normalize('NFKC').toLowerCase().includes(q) ||
+        p.variant.normalize('NFKC').toLowerCase().includes(q) ||
+        p.company.normalize('NFKC').toLowerCase().includes(q) ||
+        p.group.normalize('NFKC').toLowerCase().includes(q) ||
+        p.countryName.normalize('NFKC').toLowerCase().includes(q) ||
         (qDigits.length > 0 && (p.jan.includes(qDigits) || (p.productCode ?? '').includes(qDigits)))
       );
     });

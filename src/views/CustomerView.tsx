@@ -493,8 +493,9 @@ export function CustomerView({
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
+            className="inline-flex items-center justify-center rounded-full p-2"
             title={isFullscreen ? '全画面解除' : '全画面表示'}
+            aria-label={isFullscreen ? '全画面解除' : '全画面表示'}
           >
             {isFullscreen ? (
               <Minimize2 className="h-4 w-4" />
@@ -505,7 +506,7 @@ export function CustomerView({
           <button
             type="button"
             onClick={handleRequestHome}
-            className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
+            className="inline-flex items-center justify-center rounded-full p-2"
             aria-label="メニューへ戻る" title={requirePasswordToExit ? '担当者メニュー（パスワード保護）' : 'メニューへ戻る'}
           >
             <Home className="h-4 w-4" />

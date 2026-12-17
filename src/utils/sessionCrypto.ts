@@ -23,8 +23,8 @@ export function generateChannelId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`.slice(0, 12);
 }
 
-export function normalizePin4(input: string): string {
-  const half = input.replace(/[０-９]/g, (ch) =>
+export function normalizePin4(input = ''): string {
+  const half = String(input ?? '').replace(/[０-９]/g, (ch) =>
     String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
   );
   return half.replace(/\D/g, '').slice(0, 4);
