@@ -1,5 +1,5 @@
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
-import { isValidJan, normalizeJan } from './jan';
+import { isSupportedBarcode, normalizeJan } from './jan';
 
 export type ScannerEngineKind = 'native' | 'wasm';
 export type ScanTargetMode = 'jan' | 'qr';
@@ -115,7 +115,7 @@ export async function scanVideoFrame(
         if (!val) continue;
         if (mode === 'jan') {
           const clean = normalizeJan(val);
-          if (/^\d{5,6}$/.test(val) || isValidJan(clean)) {
+          if (/^\d{5,6}$/.test(val) || isSupportedBarcode(clean)) {
             nativeMissCounter.jan = 0;
             return clean;
           }
@@ -167,7 +167,7 @@ export async function scanVideoFrame(
     if (!r.isValid || !r.text) continue;
     if (mode === 'jan') {
       const clean = normalizeJan(r.text);
-      if (/^\d{5,6}$/.test(r.text) || isValidJan(clean)) return clean;
+      if (/^\d{5,6}$/.test(r.text) || isSupportedBarcode(clean)) return clean;
     } else {
       return r.text.trim();
     }

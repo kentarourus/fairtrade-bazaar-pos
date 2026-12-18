@@ -1,7 +1,7 @@
 ﻿import { useEffect, useState } from 'react';
 import type { JanCandidate, JanResponse } from '../types';
 import type { PosSyncClient } from '../utils/sync';
-import { isValidJan, normalizeJan } from '../utils/jan';
+import { isSupportedBarcode, normalizeJan } from '../utils/jan';
 
 interface Props {
   client: PosSyncClient | null;
@@ -20,7 +20,7 @@ export function JanRegistration({ client, jan, capture, waiting, setWaiting, dis
   const [result, setResult] = useState<JanResponse>();
   const [selected, setSelected] = useState<JanCandidate>();
   const [retry, setRetry] = useState(0);
-  const valid = isValidJan(jan);
+  const valid = isSupportedBarcode(jan);
 
   useEffect(() => {
     if (!client || !valid || disabled) return;
@@ -50,7 +50,7 @@ export function JanRegistration({ client, jan, capture, waiting, setWaiting, dis
     <section className="space-y-3 rounded-xl border border-emerald-200 bg-white p-3 text-sm text-slate-900">
       {!jan ? (
         <form className="flex gap-2" onSubmit={e => { e.preventDefault(); capture(normalizeJan(input)); }}>
-          <input type="text" inputMode="numeric" aria-label="登録するJAN" placeholder="JANを手入力" value={input}
+          <input type="text" autoCapitalize="characters" aria-label="登録するJAN" placeholder="JAN・英数字コード" value={input}
             onChange={e => setInput(e.target.value)} className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 text-base" />
           <button type="submit" className={action} disabled={disabled || !input.trim()}>商品を選ぶ</button>
         </form>
@@ -65,7 +65,7 @@ export function JanRegistration({ client, jan, capture, waiting, setWaiting, dis
       {waiting ? <p role="status">親機で「登録を承認」を押してください。</p>
         : disabled ? <p>親機との接続・会計状態を確認してください。</p>
         : !jan ? <p>登録中はカートに追加されません。</p>
-        : !valid ? <p role="alert">8桁または13桁の正しいJANを入力してください。</p>
+        : !valid ? <p role="alert">JANまたは英字2文字＋数字10桁のコードを入力してください。</p>
         : result && 'saved' in result ? <p role="status" className="font-bold text-emerald-800">「{result.saved}」に登録しました。</p>
         : selected ? (
           <>

@@ -802,10 +802,9 @@ function jsonOutput(obj) {
 
 function normalizeJan_(raw) {
   if (raw === null || raw === undefined) return '';
-  const half = String(raw).replace(/[０-９]/g, function (ch) {
-    return String.fromCharCode(ch.charCodeAt(0) - 0xfee0);
-  });
-  return half.replace(/\D/g, '');
+  const value = String(raw).normalize('NFKC').trim();
+  if (/[a-zA-Z]/.test(value)) return /^[a-zA-Z0-9]+$/.test(value) ? value.toUpperCase() : '';
+  return value.replace(/\D/g, '');
 }
 
 function parseNumber_(raw) {

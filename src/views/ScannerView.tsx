@@ -29,7 +29,7 @@ import {
   type ClientStatus,
   type TransportKind,
 } from '../utils/sync';
-import { isValidJan, normalizeJan } from '../utils/jan';
+import { isSupportedBarcode, normalizeJan } from '../utils/jan';
 import {
   getScannerSoundPreset,
   playBeepError,
@@ -707,7 +707,7 @@ export function ScannerView({
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-black">
                     {lastFeedback.message}
-                    {lastFeedback.status === 'not_found' && isValidJan(lastFeedback.jan) && (
+                    {lastFeedback.status === 'not_found' && isSupportedBarcode(lastFeedback.jan) && (
                       <button type="button" className="mt-2 block rounded-lg bg-white px-4 py-1.5 text-emerald-900"
                         disabled={paymentPaused || status !== 'connected'}
                         onClick={() => setRegisterJan(lastFeedback.jan)}>このJANを登録</button>
@@ -814,7 +814,7 @@ export function ScannerView({
             <form onSubmit={handleManualSend} className="flex gap-2">
               <input
                 type="text"
-                inputMode="numeric"
+                autoCapitalize="characters"
                 value={manualJan}
                 onChange={(e) => setManualJan(e.target.value)}
                 placeholder="読めない場合はJAN・商品番号を手入力..."

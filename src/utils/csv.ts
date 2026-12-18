@@ -7,7 +7,7 @@ import type {
 } from '../types';
 import { CERTIFICATION_BADGES, getCountryPreset } from '../data/presets';
 import { resolveCatalogProductImage } from './catalogImages';
-import { isValidJan, normalizeJan } from './jan';
+import { isSupplierCode, isSupportedBarcode, normalizeJan } from './jan';
 
 function escapeCsvCell(value: string | number | undefined | null): string {
   const s = value === null || value === undefined ? '' : String(value);
@@ -89,9 +89,9 @@ export function validateProductInput(
     errors.push('仕入原価は0以上の整数で入力してください。');
   }
   if (jan) {
-    if (jan.length !== 8 && jan.length !== 13) {
+    if (!isSupplierCode(jan) && jan.length !== 8 && jan.length !== 13) {
       warnings.push(`JANコード「${jan}」は8桁または13桁ではありません（読み取れない場合があります）。`);
-    } else if (!isValidJan(jan)) {
+    } else if (!isSupportedBarcode(jan)) {
       warnings.push(`JANコード「${jan}」のチェックデジットが標準と異なります。入力ミスがないか確認してください。`);
     }
     const dupJan = existingProducts.find(
@@ -587,14 +587,14 @@ export function parseProductsCsvWithReport(
       }
       seenJans.set(jan, rowNumber);
 
-      if (jan.length !== 8 && jan.length !== 13) {
+      if (!isSupplierCode(jan) && jan.length !== 8 && jan.length !== 13) {
         issues.push({
           rowNumber,
           level: 'warning',
           message: `「${name}」のJANコード（${jan}）が8桁/13桁ではありません。`,
           hint: 'Excelで指数表記（4.52E+12等）になっていないか確認してください。',
         });
-      } else if (!isValidJan(jan)) {
+      } else if (!isSupportedBarcode(jan)) {
         issues.push({
           rowNumber,
           level: 'warning',

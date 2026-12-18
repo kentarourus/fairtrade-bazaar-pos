@@ -61,7 +61,7 @@ import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import { compressImageFile } from '../utils/image';
-import { formatJanDisplay, isValidJan, normalizeJan } from '../utils/jan';
+import { formatJanDisplay, isSupportedBarcode, normalizeJan } from '../utils/jan';
 import {
   exportBackupJson,
   exportProductsMasterCsv,
@@ -356,8 +356,8 @@ export function AdminView({
       setBarcodeRegError('登録するJANバーコードを入力またはスキャンしてください。');
       return;
     }
-    if (!isValidJan(cleanJan)) {
-      setBarcodeRegError(`JANコード「${cleanJan}」の桁数またはチェックデジットが不正です（8桁・12桁・13桁に対応）。`);
+    if (!isSupportedBarcode(cleanJan)) {
+      setBarcodeRegError(`JAN（8桁・13桁）または英字2文字＋数字10桁のコードを入力してください。`);
       return;
     }
     const conflict = store.products.find(
@@ -2815,12 +2815,12 @@ export function AdminView({
                   <div className="sm:col-span-2">
                     <input
                       type="text"
-                      inputMode="numeric"
+                      autoCapitalize="characters"
                       value={editingForm.jan}
                       onChange={(e) =>
                         setEditingForm({ ...editingForm, jan: normalizeJan(e.target.value) })
                       }
-                      placeholder="JANコード（例: 4524295004032）"
+                      placeholder="JAN / 例: BD0105039707"
                       className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-sm font-bold tracking-wider"
                     />
                   </div>
@@ -2838,9 +2838,9 @@ export function AdminView({
                 </div>
                 {editingForm.jan.length >= 8 && (
                   <div className="mt-1 text-[11px]">
-                    {isValidJan(editingForm.jan) ? (
+                    {isSupportedBarcode(editingForm.jan) ? (
                       <span className="font-bold text-emerald-700">
-                        ✓ 正しいJANチェックディジットです
+                        ✓ 対応するバーコード形式です
                       </span>
                     ) : (
                       <span className="text-amber-700">
@@ -3480,13 +3480,13 @@ export function AdminView({
                 >
                   <input
                     type="text"
-                    inputMode="numeric"
+                    autoCapitalize="characters"
                     value={barcodeRegJan}
                     onChange={(e) => {
                       setBarcodeRegJan(normalizeJan(e.target.value));
                       setBarcodeRegError(null);
                     }}
-                    placeholder="バーコードリーダーでスキャン または 数字を手入力（Enterで登録）"
+                    placeholder="バーコードリーダーでスキャン または 英数字を手入力（Enterで登録）"
                     className="min-w-[220px] flex-1 rounded-lg border border-emerald-400 bg-white px-3 py-2 font-mono text-sm font-bold tracking-wider"
                   />
                   <button

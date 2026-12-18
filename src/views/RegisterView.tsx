@@ -40,7 +40,7 @@ import { isLowStock } from '../utils/stock';
 import { PairingModal } from '../components/PairingModal';
 import { ProductPhoto, yen } from '../components/BazaarDesign';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
-import { findScannedProduct, normalizeJan } from '../utils/jan';
+import { findScannedProduct, isSupplierCode, normalizeJan } from '../utils/jan';
 import { findMatchingProductForSaleItem } from '../utils/db';
 import { unlockAudio } from '../utils/sound';
 
@@ -240,7 +240,7 @@ export function RegisterView({
       return;
     }
 
-    if (cleanDigits.length === 8 || cleanDigits.length === 13) {
+    if (isSupplierCode(cleanDigits) || cleanDigits.length === 8 || cleanDigits.length === 13) {
       const fb = store.addProductByJan(cleanDigits, { playSound: true });
       triggerFlash(fb.status);
       setManualInput('');

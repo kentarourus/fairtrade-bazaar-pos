@@ -1,11 +1,11 @@
 ﻿import type { JanRequest, JanResponse, Product } from '../types';
-import { findScannedProduct, isValidJan } from './jan';
+import { findScannedProduct, isSupportedBarcode } from './jan';
 
 export function checkRegistration(products: Product[], request: JanRequest): JanResponse | Product {
-  if (!/^([0-9]{8}|[0-9]{13})$/.test(request.jan) || !isValidJan(request.jan)) {
-    return { error: '正しい8桁または13桁のJANを読み取ってください。' };
+  if (!/^[A-Z0-9]+$/.test(request.jan) || !isSupportedBarcode(request.jan)) {
+    return { error: 'JANまたは英字2文字＋数字10桁のコードを読み取ってください。' };
   }
-  const existing = findScannedProduct(products, request.jan);
+  const existing = findScannedProduct(products, request.jan, false);
   if (existing) return { error: 'このコードは「' + existing.name + '」で使用中です。' };
   if (request.action === 'search') {
     const query = request.query.normalize('NFKC').trim().toLowerCase();
