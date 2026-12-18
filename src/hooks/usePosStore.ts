@@ -52,8 +52,7 @@ import {
   dbPutProduct,
   dbPutProducts,
   dbReconcileProducts,
-  dbPutSale,
-  dbPutSales,
+  dbMarkSalesSynced,
   dbRestoreBackupAtomic,
   dbSaveSettings,
   dbSetMeta,
@@ -683,56 +682,28 @@ export function usePosStore(): PosStore {
     const now = Date.now();
 
     try {
-      const snapshot = [...outboxRef.current];
-      for (const entry of snapshot) {
+      const ws = workspaceIdRef.current;
+      // Drain the live queue so a sale committed during a request goes out immediately.
+      while (outboxRef.current.length && workspaceIdRef.current === ws &&
+             settingsRef.current.spreadsheet.webAppUrl.trim() === url) {
+        const entry = outboxRef.current[0];
         if (entry.nextRetryAt > now && entry.retryCount > 0) {
           lastError = entry.lastError || '未送信のデータを再試行します。';
           break;
         }
         let res;
-        if (entry.action === 'recordSale') {
-          const { sale, products: involved } = entry.payload as {
-            sale: SaleRecord;
-            products: Product[];
-          };
-          res = await recordSaleToSpreadsheet(url, sale, involved);
+        if (entry.action === 'recordSale' || entry.action === 'cancelSale') {
+          const { sale, products: involved } = entry.payload as {sale: SaleRecord; products: Product[]};
+          const send = entry.action === 'recordSale' ? recordSaleToSpreadsheet : cancelSaleToSpreadsheet;
+          res = await send(url, sale, involved);
+          if (workspaceIdRef.current !== ws) return {ok:false, processed, remaining:outboxRef.current.length};
           if (res.ok) {
             const syncedAt = Date.now();
-            const curSale = salesRef.current.find((s) => s.id === sale.id);
-            if (curSale) {
-              const updatedSale: SaleRecord = {
-                ...curSale,
-                sheetSynced: true,
-                sheetSyncedAt: syncedAt,
-              };
-              await dbPutSale(updatedSale, workspaceIdRef.current);
-              salesRef.current = salesRef.current.map((s) =>
-                s.id === sale.id ? updatedSale : s
-              );
-              setSales(salesRef.current);
-            }
-          }
-        } else if (entry.action === 'cancelSale') {
-          const { sale, products: involved } = entry.payload as {
-            sale: SaleRecord;
-            products: Product[];
-          };
-          res = await cancelSaleToSpreadsheet(url, sale, involved);
-          if (res.ok) {
-            const syncedAt = Date.now();
-            const curSale = salesRef.current.find((s) => s.id === sale.id);
-            if (curSale) {
-              const updatedSale: SaleRecord = {
-                ...curSale,
-                sheetSynced: true,
-                sheetSyncedAt: syncedAt,
-              };
-              await dbPutSale(updatedSale, workspaceIdRef.current);
-              salesRef.current = salesRef.current.map((s) =>
-                s.id === sale.id ? updatedSale : s
-              );
-              setSales(salesRef.current);
-            }
+            await dbMarkSalesSynced(new Map([[sale.id, sale.status]]), syncedAt, ws);
+            salesRef.current = salesRef.current.map(s =>
+              s.id === sale.id && s.status === sale.status ? {...s, sheetSynced:true, sheetSyncedAt:syncedAt} : s
+            );
+            setSales(salesRef.current);
           }
         } else if (entry.action === 'upsertProduct') {
           const { product, force } = entry.payload as { product: Product; force?: boolean };
@@ -863,23 +834,12 @@ export function usePosStore(): PosStore {
       const res = await syncAllToSpreadsheet(url, productsRef.current, salesRef.current);
       if (res.ok) {
         const now = Date.now();
-        const markedSales = salesRef.current.map((s) =>
-          sentSales.get(s.id) !== s.status
-            ? s
-            : {
-                ...s,
-                sheetSynced: true,
-                sheetSyncedAt: s.sheetSyncedAt ?? now,
-              }
+        await dbMarkSalesSynced(sentSales, now, workspaceIdRef.current);
+        salesRef.current = salesRef.current.map(s =>
+          sentSales.get(s.id) === s.status ? {...s, sheetSynced:true, sheetSyncedAt:s.sheetSyncedAt ?? now} : s
         );
-        await dbPutSales(markedSales, workspaceIdRef.current);
-        salesRef.current = markedSales;
-        setSales(markedSales);
-
-        // Clear sale entries from outbox now that full sync succeeded
-        await dbClearOutbox(workspaceIdRef.current);
-        outboxRef.current = [];
-        setOutbox([]);
+        setSales(salesRef.current);
+        // Entries added after the full sync started belong to the background sender.
 
         if (res.oversoldWarnings && res.oversoldWarnings.length > 0) {
           setOversoldWarnings((prev) => [...res.oversoldWarnings!, ...prev].slice(0, 20));
@@ -924,6 +884,15 @@ export function usePosStore(): PosStore {
     setSheetSyncError(res.error ?? '在庫リカバリに失敗しました');
     return { ok: false, error: res.error };
   }, [applyAuthoritativeSheetProducts]);
+
+  // Retry queued writes even if periodic sheet reads are disabled.
+  useEffect(() => {
+    if (!sessionUnlocked || !outbox.length || !isSheetWriteActive()) return;
+    const timer = window.setTimeout(() => {
+      if (!flushingOutboxRef.current) void flushOutbox();
+    }, Math.max(500, outbox[0].nextRetryAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [sessionUnlocked, outbox, settings.spreadsheet, flushOutbox]);
 
   // Auto-retry outbox on reconnect
   useEffect(() => {
@@ -1353,7 +1322,8 @@ export function usePosStore(): PosStore {
             countries,
             impactMessage: impactEnabled ? `${impact.countryLine} ${impact.message}` : '',
           },
-          workspaceIdRef.current
+          workspaceIdRef.current,
+          isSheetWriteActive()
         );
       } finally {
         checkoutLock.current = false;
@@ -1377,18 +1347,17 @@ export function usePosStore(): PosStore {
         `${record.receiptNo} 合計¥${record.totalAmount.toLocaleString()} (${saleItems.length}品目)`
       );
 
-      // Durable outbox queue + immediate delta flush
-      if (isSheetWriteActive()) {
-        const involved = updatedProducts.filter((p) =>
-          record.items.some((i) => i.productId === p.id)
-        );
-        await enqueueOutbox('recordSale', record.id, { sale: record, products: involved });
-        void flushOutbox();
+      if (committed.pending) {
+        outboxRef.current = [...outboxRef.current, committed.pending];
+        setOutbox(outboxRef.current);
+        void flushOutbox().catch(() => {
+          setSheetSyncState('error');
+          setSheetSyncError('端末に保存済みです。未送信の会計を再送します。');
+        });
       }
-
       return record;
     },
-    [enqueueOutbox, flushOutbox, recordAudit]
+    [flushOutbox, recordAudit]
   );
 
   const cancelSale = useCallback(

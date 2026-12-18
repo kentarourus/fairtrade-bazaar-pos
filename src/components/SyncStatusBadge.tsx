@@ -48,7 +48,7 @@ export function SyncStatusBadge({
   } else if (state === 'syncing') {
     tone = 'bg-sky-700 text-white border-sky-500';
     dot = 'bg-sky-200 animate-pulse';
-    label = '同期中';
+    label = pendingCount ? `送信中（残り${pendingCount}件）` : '同期中';
     Icon = RefreshCw;
   } else if (state === 'error') {
     tone = 'bg-red-700 text-white border-red-500';

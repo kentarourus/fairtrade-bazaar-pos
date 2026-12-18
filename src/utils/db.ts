@@ -331,6 +331,19 @@ export async function dbPutSale(sale: SaleRecord, workspaceId?: string): Promise
   await db.put('sales', hydrateSale(sale));
 }
 
+// A delayed receipt must never overwrite a cancellation or recreate a deleted sale.
+export async function dbMarkSalesSynced(sent: Map<string, SaleRecord['status']>, now: number, workspaceId?: string) {
+  const db = await getDb(workspaceId);
+  const tx = db.transaction('sales', 'readwrite');
+  for (const [id, status] of sent) {
+    const current = await tx.store.get(id);
+    if (current && current.status === status && !current.sheetSynced) {
+      await tx.store.put({...current, sheetSynced: true, sheetSyncedAt: now});
+    }
+  }
+  await tx.done;
+}
+
 export async function dbPutSales(sales: SaleRecord[], workspaceId?: string): Promise<void> {
   const db = await getDb(workspaceId);
   const tx = db.transaction('sales', 'readwrite');
@@ -362,10 +375,11 @@ export async function dbCommitSaleAtomic(
     registerId?: string;
     operatorName?: string;
   },
-  workspaceId?: string
-): Promise<{ sale: SaleRecord; products: Product[] }> {
+  workspaceId?: string,
+  queueSale = false
+): Promise<{ sale: SaleRecord; products: Product[]; pending?: OutboxEntry }> {
   const db = await getDb(workspaceId);
-  const tx = db.transaction(['products', 'sales', 'meta'], 'readwrite');
+  const tx = db.transaction(['products', 'sales', 'meta', 'outbox'], 'readwrite');
   const pStore = tx.objectStore('products');
   const sStore = tx.objectStore('sales');
   const mStore = tx.objectStore('meta');
@@ -433,9 +447,18 @@ export async function dbCommitSaleAtomic(
 
   await sStore.put(sale);
   await mStore.put(nextSeq, 'receiptSeq');
+  let pending: OutboxEntry | undefined;
+  if (queueSale) {
+    const products = updatedProducts.filter(p => qtyById.has(p.id)).map(({imageDataUrl, ...p}) => p);
+    pending = {
+      id: 'ob-' + sale.id, action: 'recordSale', entityId: sale.id, payload: {sale, products},
+      createdAt: Date.now(), retryCount: 0, nextRetryAt: 0,
+    };
+    await tx.objectStore('outbox').add(pending);
+  }
   await tx.done;
 
-  return { sale, products: sortProductsList(updatedProducts) };
+  return { sale, pending, products: sortProductsList(updatedProducts) };
 }
 
 /**
