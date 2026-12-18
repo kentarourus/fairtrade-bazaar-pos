@@ -134,7 +134,7 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
         if (!('id' in target)) return target;
         if (queue.has(device.peerId)) return { error: 'この端末は承認待ちです。' };
         for (const pending of queue.values()) {
-          if (pending.jan === request.jan || pending.productId === target.id) {
+          if ((request.jan && pending.jan === request.jan) || pending.productId === target.id) {
             return { error: '同じ商品またはJANを別の端末が申請中です。' };
           }
         }
@@ -168,7 +168,7 @@ export function useHostSync(store: PosStore, clientOnly = false): HostSyncContro
           const latest = checkRegistration(live.current.products, request);
           if (!('id' in latest)) return latest;
           if (latest.name !== target.name) return { error: '商品名が変更されました。選び直してください。' };
-          await live.current.saveProduct({ ...latest, jan: request.jan });
+          await live.current.saveProduct({ ...latest, jan: request.jan, noBarcode: request.jan === '' });
           return { saved: latest.name };
         } finally {
           queue.delete(device.peerId);

@@ -44,6 +44,7 @@ export function reconcileProducts(
     result.set(id, {
       ...local, ...item, id,
       jan: reserved.has(jan) && reserved.get(jan) !== id ? '' : jan,
+      noBarcode: !!local?.noBarcode && !jan,
       janSource: keep ? 'pages' : 'external',
       imageDataUrl: item.imageDataUrl ?? local?.imageDataUrl,
     });

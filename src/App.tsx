@@ -445,7 +445,7 @@ function PosApp() {
               </p>
             )}
             <p className="mt-2 rounded-lg bg-white px-2.5 py-1.5 font-mono text-lg font-bold tracking-wider text-slate-900">
-              {hostSync.janApproval.jan}
+              {hostSync.janApproval.jan || 'バーコードなし'}
             </p>
           </div>
           <div className="mt-5 flex gap-3">

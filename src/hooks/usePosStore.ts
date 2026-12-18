@@ -1519,7 +1519,8 @@ export function usePosStore(): PosStore {
       const normalized: Product = {
         ...product,
         jan: normalizeJan(product.jan),
-        janSource: normalizeJan(product.jan) !== (prev?.jan ?? '') ? 'pages' : prev?.janSource,
+        noBarcode: !normalizeJan(product.jan) && (product.noBarcode ?? prev?.noBarcode ?? false),
+        janSource: product.noBarcode || normalizeJan(product.jan) !== (prev?.jan ?? '') ? 'pages' : prev?.janSource,
         productCode: product.productCode?.trim() || undefined,
         company: product.company.trim() || 'その他',
         group: product.group.trim() || 'その他',

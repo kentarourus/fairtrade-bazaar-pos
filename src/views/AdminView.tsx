@@ -226,6 +226,10 @@ export function AdminView({
   const [barcodeRegCameraOpen, setBarcodeRegCameraOpen] = useState<boolean>(false);
   const [barcodeRegQuery, setBarcodeRegQuery] = useState<string>('');
   const [barcodeRegCompany, setBarcodeRegCompany] = useState<string>('すべて');
+  const [barcodeOptions, setBarcodeOptions] = useState(false);
+  const [savingFlag, setSavingFlag] = useState(false);
+  const withoutCodes = store.products.filter(p => p.noBarcode && !p.jan);
+  const registeredCount = store.products.filter(p => p.jan).length;
   const [barcodeRegOnlyUnregistered, setBarcodeRegOnlyUnregistered] = useState<boolean>(true);
   const [barcodeRegError, setBarcodeRegError] = useState<string | null>(null);
   const [barcodeRegSuccess, setBarcodeRegSuccess] = useState<string | null>(null);
@@ -330,7 +334,8 @@ export function AdminView({
 
   const openBarcodeRegModal = (targetProductId?: string, initialJan = '') => {
     const cleanInit = normalizeJan(initialJan);
-    const firstUnreg = store.products.find((p) => !p.jan);
+    setBarcodeOptions(false);
+    const firstUnreg = store.products.find((p) => !p.jan && !p.noBarcode);
     setBarcodeRegError(null);
     setBarcodeRegSuccess(null);
     setBarcodeRegQuery('');
@@ -383,7 +388,7 @@ export function AdminView({
     if (prefillJan) onClearPrefillJan();
 
     // Auto-advance to the next unregistered product for continuous scanning
-    const remainingUnreg = store.products.filter((p) => p.id !== product.id && !p.jan);
+    const remainingUnreg = store.products.filter((p) => p.id !== product.id && !p.jan && !p.noBarcode);
     if (remainingUnreg.length > 0) {
       const sameCo = remainingUnreg.find((p) => p.company === product.company);
       setBarcodeRegTargetId((sameCo || remainingUnreg[0]).id);
@@ -410,6 +415,21 @@ export function AdminView({
       showToast(err instanceof Error ? err.message : 'JANの一括解除に失敗しました。');
     } finally {
       setClearingJans(false);
+    }
+  };
+
+  const toggleNoBarcode = async (product: Product) => {
+    if (savingFlag || product.jan) return;
+    setSavingFlag(true);
+    try {
+      await store.saveProduct({ ...product, noBarcode: !product.noBarcode });
+      setBarcodeRegTargetId('');
+      setBarcodeRegError(null);
+      setBarcodeRegSuccess('「' + product.name + '」を' + (product.noBarcode ? '未登録に戻しました' : 'バーコードなしにしました'));
+    } catch {
+      setBarcodeRegError('保存できませんでした。もう一度お試しください。');
+    } finally {
+      setSavingFlag(false);
     }
   };
 
@@ -558,7 +578,7 @@ export function AdminView({
   };
 
   const unregisteredJanCount = useMemo(
-    () => store.products.filter((p) => !p.jan).length,
+    () => store.products.filter((p) => !p.jan && !p.noBarcode).length,
     [store.products]
   );
 
@@ -582,7 +602,7 @@ export function AdminView({
   }, [store.products]);
 
   const productGroups = useMemo(() => {
-    const set = new Set<string>(['すべて', 'JAN未登録のみ']);
+    const set = new Set<string>(['すべて', 'JAN未登録のみ', 'バーコードなし']);
     store.products.forEach((p) => {
       if (productCompanyFilter !== 'すべて' && (p.company || 'その他') !== productCompanyFilter) return;
       set.add(p.group || 'その他');
@@ -596,7 +616,9 @@ export function AdminView({
     return store.products.filter(p => {
       if (productCompanyFilter !== 'すべて' && (p.company || 'その他') !== productCompanyFilter) return false;
       if (productGroupFilter === 'JAN未登録のみ') {
-        if (p.jan) return false;
+        if (p.jan || p.noBarcode) return false;
+      } else if (productGroupFilter === 'バーコードなし') {
+        if (!p.noBarcode) return false;
       } else if (productGroupFilter !== 'すべて' && (p.group || 'その他') !== productGroupFilter) return false;
       return !query || normalize([p.name, p.variant, p.productCode, p.jan, p.company, p.group].join(' ')).includes(query);
     });
@@ -610,7 +632,7 @@ export function AdminView({
   const barcodeRegCandidates = useMemo(() => {
     const q = barcodeRegQuery.trim().toLowerCase();
     return store.products.filter((p) => {
-      if (barcodeRegOnlyUnregistered && p.jan) return false;
+      if (barcodeRegOnlyUnregistered && (p.jan || p.noBarcode)) return false;
       if (barcodeRegCompany !== 'すべて' && p.company !== barcodeRegCompany) return false;
       if (!q) return true;
       return (
@@ -1002,7 +1024,7 @@ export function AdminView({
                   <ScanBarcode className="h-4 w-4 text-emerald-400" />
                   バーコード登録（未登録 {unregisteredJanCount}件）
                 </button>
-                {store.isAdminAuthorized && unregisteredJanCount < store.products.length && (
+                {store.isAdminAuthorized && registeredCount > 0 && (
                   <button type="button" onClick={clearAllJans} disabled={clearingJans}
                     className="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-bold text-red-800 disabled:opacity-50">
                     {clearingJans ? '解除中…' : '全JANを解除して再登録'}
@@ -1166,7 +1188,7 @@ export function AdminView({
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
                           <span className="font-mono">
                             {p.productCode ? `#${p.productCode} ` : ''}
-                            {p.jan ? formatJanDisplay(p.jan) : 'JAN未設定'}
+                            {p.jan ? formatJanDisplay(p.jan) : p.noBarcode ? 'バーコードなし' : 'JAN未設定'}
                           </span>
                         </div>
                         <h3 className="mt-1 text-sm font-black text-slate-900 sm:text-base">
@@ -3374,7 +3396,7 @@ export function AdminView({
                     バーコード連続登録（登録済みの商品へ紐付け）
                   </h2>
                   <p className="text-[11px] text-slate-300">
-                    JAN登録済 {store.products.length - unregisteredJanCount} / {store.products.length}件（未登録 {unregisteredJanCount}件）
+                    JAN登録済 {registeredCount} / {store.products.length}件（未登録 {unregisteredJanCount}件・バーコードなし {withoutCodes.length}件）
                   </p>
                 </div>
               </div>
@@ -3415,7 +3437,7 @@ export function AdminView({
                             {barcodeRegTargetProduct.company} / #{barcodeRegTargetProduct.productCode || '---'} / ¥{barcodeRegTargetProduct.price.toLocaleString()}
                             {barcodeRegTargetProduct.jan
                               ? ` / 現在JAN: ${formatJanDisplay(barcodeRegTargetProduct.jan)}`
-                              : ' / JAN未登録'}
+                              : barcodeRegTargetProduct.noBarcode ? ' / バーコードなし' : ' / JAN未登録'}
                           </div>
                         </div>
                       </div>
@@ -3570,7 +3592,7 @@ export function AdminView({
                 {barcodeRegCandidates.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs font-bold text-slate-500">
                     {barcodeRegOnlyUnregistered && unregisteredJanCount === 0
-                      ? 'すべての商品にJANバーコードが登録されています！'
+                      ? '未登録の商品はありません。'
                       : '条件に一致する商品がありません。'}
                   </div>
                 ) : (
@@ -3624,7 +3646,7 @@ export function AdminView({
                                 </span>
                               ) : (
                                 <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-900">
-                                  未登録
+                                  {p.noBarcode ? 'バーコードなし' : '未登録'}
                                 </span>
                               )}
                             </div>
@@ -3671,10 +3693,31 @@ export function AdminView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3">
-              <div className="text-[11px] text-slate-600">
-                登録したバーコードは自動的に保存され、スプレッドシート連携時はシートにも即時反映されます。
+            {barcodeOptions && (
+              <div className="max-h-[32vh] shrink-0 overflow-y-auto border-t border-slate-200 px-4 py-3 text-sm">
+                {barcodeRegTargetProduct && !barcodeRegTargetProduct.jan && !barcodeRegTargetProduct.noBarcode && (
+                  <button type="button" disabled={savingFlag} className="mb-3 min-h-11 w-full rounded-xl bg-emerald-800 px-3 font-bold text-white"
+                    onClick={() => void toggleNoBarcode(barcodeRegTargetProduct)}>
+                    「{barcodeRegTargetProduct.name}」をバーコードなしにする
+                  </button>
+                )}
+                <h3 className="font-bold">バーコードなし（{withoutCodes.length}件）</h3>
+                {!withoutCodes.length && <p className="py-2 text-slate-600">上の一覧から未登録の商品を選んでください。</p>}
+                {withoutCodes.map(p => (
+                  <div key={p.id} className="flex items-center justify-between gap-2 border-b py-2">
+                    <span>{p.name}<small className="block text-slate-600">{p.productCode}　¥{p.price.toLocaleString()}</small></span>
+                    <button type="button" disabled={savingFlag} className="min-h-11 shrink-0 rounded-lg border px-3 font-bold text-emerald-800"
+                      onClick={() => void toggleNoBarcode(p)}>未登録に戻す</button>
+                  </div>
+                ))}
               </div>
+            )}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
+              <button type="button" aria-expanded={barcodeOptions}
+                onClick={() => { setBarcodeOptions(!barcodeOptions); setBarcodeRegCameraOpen(false); setBarcodeRegJan(''); }}
+                className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm font-bold">
+                オプション
+              </button>
               <button
                 type="button"
                 onClick={closeBarcodeRegModal}

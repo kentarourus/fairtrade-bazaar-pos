@@ -27,3 +27,13 @@ describe('scanner JAN registration', () => {
     expect(checkRegistration([current], { ...bind, jan: '12345670' })).toBe(current);
   });
 });
+
+it('keeps confirmed barcode-free items out of both registration queues', () => {
+  const request = {...bind, jan: '', noBarcode: true};
+  expect(checkRegistration([item], request)).toBe(item);
+  expect(checkRegistration([item], {...request, noBarcode: false})).toHaveProperty('error');
+  const marked = {...item, noBarcode: true};
+  expect(checkRegistration([marked], bind)).toHaveProperty('error');
+  expect(checkRegistration([marked], request)).toHaveProperty('error');
+  expect(checkRegistration([marked], {action:'search', jan, query:'', offset:0})).toEqual({items:[],more:false});
+});

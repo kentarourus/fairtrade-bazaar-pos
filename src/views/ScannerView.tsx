@@ -651,7 +651,9 @@ export function ScannerView({
               <JanRegistration
                 key={registerJan}
                 client={clientRef.current}
-                jan={registerJan}
+                noBarcode={registerJan === 'no-barcode'}
+                onNoBarcode={() => setRegisterJan('no-barcode')}
+                jan={registerJan === 'no-barcode' ? '' : registerJan}
                 capture={setRegisterJan}
                 waiting={waitingForApproval}
                 setWaiting={setWaitingForApproval}

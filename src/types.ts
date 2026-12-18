@@ -18,6 +18,7 @@ export type CertificationBadgeId =
   | 'additive_free';
 
 export interface Product {
+  noBarcode?: boolean;
   janSource?: 'pages' | 'external';
   id: string;
   jan: string; // Commercial JAN-13 / JAN-8 (may be empty for craft items using productCode)
@@ -320,8 +321,8 @@ export interface PendingRegisterRequest {
 
 export type JanCandidate = Pick<Product, 'id' | 'name' | 'productCode' | 'price'>;
 export type JanRequest =
-  | { action: 'search'; jan: string; query: string; offset: number }
-  | { action: 'bind'; jan: string; productId: string };
+  | { action: 'search'; noBarcode?: boolean; jan: string; query: string; offset: number }
+  | { action: 'bind'; noBarcode?: boolean; jan: string; productId: string };
 export type JanResponse =
   | { error: string }
   | { items: JanCandidate[]; more: boolean }

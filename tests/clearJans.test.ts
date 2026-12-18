@@ -38,3 +38,10 @@ it('PagesのJANを優先し、別IDの品番でも在庫・価格を同期する
   expect(next.filter(p => p.jan)).toHaveLength(1);
   expect(reconcileProducts(next, [], 'replace').map(p => p.id)).toEqual([a.id,b.id]);
 });
+
+it('keeps a barcode-free classification while syncing stock', () => {
+  const [item] = createBazaarCatalogProducts();
+  const local = {...item, noBarcode:true, janSource:'pages' as const};
+  const [result] = reconcileProducts([local], [{...item,jan:'4524295004032',stock:5}], 'replace');
+  expect(result).toMatchObject({noBarcode:true,jan:'',stock:5});
+});
