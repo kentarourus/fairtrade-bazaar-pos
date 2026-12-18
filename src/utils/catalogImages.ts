@@ -147,7 +147,7 @@ export function hydrateProductWithCatalog(product: Product): Product {
 
   const nextImage =
     product.imageDataUrl || (entry.image ? resolveCatalogImagePath(entry.image) : undefined);
-  const nextJan = product.jan?.trim() || entry.jan || '';
+  const nextJan = product.jan?.trim() || '';
   const nextVariant = product.variant?.trim() || entry.variant || '';
   const wasPlaceholderStory = isPlaceholderStory(product.story);
   const hasRealCountry =
@@ -200,7 +200,7 @@ export function createBazaarCatalogProducts(): Product[] {
     const prefix = item.company === 'People Tree' ? 'pt' : 'sn';
     return {
       id: `${prefix}-${item.code}`,
-      jan: item.jan || '',
+      jan: '',
       productCode: item.code,
       company: item.company,
       group: item.group,

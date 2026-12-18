@@ -1,3 +1,4 @@
+import { reconcileProducts } from '../utils/productMerge';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AuditActionType,
@@ -42,6 +43,7 @@ import {
   dbGetAllCashCounts,
   dbGetAllOutbox,
   dbGetAllProducts,
+  dbClearProductJans,
   dbGetAllSales,
   dbGetMeta,
   dbGetSettings,
@@ -49,6 +51,7 @@ import {
   dbPutOutbox,
   dbPutProduct,
   dbPutProducts,
+  dbReconcileProducts,
   dbPutSale,
   dbPutSales,
   dbRestoreBackupAtomic,
@@ -229,6 +232,7 @@ export interface PosStore {
 
   // Product actions
   saveProduct: (product: Product) => Promise<void>;
+  clearProductJans: () => Promise<number>;
   deleteProduct: (id: string) => Promise<void>;
   adjustStock: (id: string, newStock: number, updateInitial?: boolean) => Promise<void>;
   togglePinProduct: (id: string) => Promise<void>;
@@ -292,6 +296,11 @@ function attachLocalImages(incoming: Product[], existing: Product[]): Product[] 
       });
     })
   );
+}
+
+function mergeCatalog(incoming: Product[], mode: 'merge' | 'replace' | 'catalog', ws: string) {
+  return dbReconcileProducts((current, pending) =>
+    attachLocalImages(reconcileProducts(current, incoming, mode, pending), current), ws);
 }
 
 function computeBaseSyncState(
@@ -421,22 +430,6 @@ export function usePosStore(): PosStore {
         ]);
         storedProducts = seeded;
       } else if (r8CatalogVersion !== R8_CATALOG_VERSION) {
-        if (r8CatalogVersion === 'r8-2026-v1') {
-          let clearedAutoJan = false;
-          storedProducts = storedProducts.map((p) => {
-            if (
-              (p.id === 'pt-078755' && p.jan === '4524295002205') ||
-              (p.id === 'pt-078760' && p.jan === '4524295004032')
-            ) {
-              clearedAutoJan = true;
-              return { ...p, jan: '' };
-            }
-            return p;
-          });
-          if (clearedAutoJan) {
-            await dbPutProducts(storedProducts, false, targetWsId);
-          }
-        }
         await dbSetMeta('r8CatalogVersion', R8_CATALOG_VERSION, targetWsId);
       }
 
@@ -632,21 +625,7 @@ export function usePosStore(): PosStore {
 
   const applyAuthoritativeSheetProducts = useCallback(async (sheetProducts: Product[]) => {
     if (!sheetProducts || sheetProducts.length === 0) return;
-    // Never overwrite products that have pending local edits in outbox
-    const pendingProductIds = new Set(
-      outboxRef.current
-        .filter((o) => o.action === 'upsertProduct' || o.action === 'deleteProduct')
-        .map((o) => o.entityId)
-    );
-    const localById = new Map(productsRef.current.map((p) => [p.id, p]));
-    const mergedIncoming = sheetProducts.map((remote) => {
-      if (pendingProductIds.has(remote.id) && localById.has(remote.id)) {
-        return localById.get(remote.id)!;
-      }
-      return remote;
-    });
-    const withImages = attachLocalImages(mergedIncoming, productsRef.current);
-    await dbPutProducts(withImages, true, workspaceIdRef.current);
+    const withImages = await mergeCatalog(sheetProducts, 'replace', workspaceIdRef.current);
     productsRef.current = withImages;
     setProducts(withImages);
   }, []);
@@ -1540,6 +1519,7 @@ export function usePosStore(): PosStore {
       const normalized: Product = {
         ...product,
         jan: normalizeJan(product.jan),
+        janSource: normalizeJan(product.jan) !== (prev?.jan ?? '') ? 'pages' : prev?.janSource,
         productCode: product.productCode?.trim() || undefined,
         company: product.company.trim() || 'その他',
         group: product.group.trim() || 'その他',
@@ -1643,11 +1623,7 @@ export function usePosStore(): PosStore {
       setSyncConflicts((prev) => prev.filter((c) => c.id !== conflictId));
 
       if (choice === 'use_remote') {
-        const merged = attachLocalImages([target.remoteProduct], productsRef.current)[0];
-        await dbPutProduct(merged, workspaceIdRef.current);
-        const next = sortProducts(
-          productsRef.current.map((p) => (p.id === merged.id ? merged : p))
-        );
+        const next = await mergeCatalog([target.remoteProduct], 'merge', workspaceIdRef.current);
         productsRef.current = next;
         setProducts(next);
       } else {
@@ -1663,41 +1639,8 @@ export function usePosStore(): PosStore {
 
   const importProducts = useCallback(
     async (incoming: Product[], mode: 'merge' | 'replace'): Promise<number> => {
-      if (mode === 'replace') {
-        const withImages = attachLocalImages(incoming, productsRef.current);
-        await dbPutProducts(withImages, true, workspaceIdRef.current);
-        productsRef.current = withImages;
-        setProducts(withImages);
-        setCart([]);
-        if (isSheetWriteActive()) {
-          const url = settingsRef.current.spreadsheet.webAppUrl.trim();
-          syncProductsToSpreadsheet(url, withImages).catch(() => {});
-        }
-        return incoming.length;
-      }
-
-      const byKey = new Map<string, Product>();
-      for (const p of productsRef.current) {
-        const key = normalizeJan(p.jan) || p.productCode || p.id;
-        byKey.set(key, p);
-      }
-      for (const item of incoming) {
-        const key = normalizeJan(item.jan) || item.productCode || item.id;
-        const existing = byKey.get(key);
-        if (existing) {
-          byKey.set(key, {
-            ...existing,
-            ...item,
-            id: existing.id,
-            imageDataUrl: item.imageDataUrl ?? existing.imageDataUrl,
-            updatedAt: Date.now(),
-          });
-        } else {
-          byKey.set(key, item);
-        }
-      }
-      const merged = sortProducts(Array.from(byKey.values()));
-      await dbPutProducts(merged, false, workspaceIdRef.current);
+      const merged = await mergeCatalog(incoming, mode, workspaceIdRef.current);
+      if (mode === 'replace') setCart([]);
       productsRef.current = merged;
       setProducts(merged);
 
@@ -1727,20 +1670,7 @@ export function usePosStore(): PosStore {
       if (mode === 'replace') {
         await applyAuthoritativeSheetProducts(res.products);
       } else {
-        const byKey = new Map<string, Product>();
-        for (const p of productsRef.current) {
-          byKey.set(normalizeJan(p.jan) || p.productCode || p.id, p);
-        }
-        for (const item of res.products) {
-          const key = normalizeJan(item.jan) || item.productCode || item.id;
-          const existing = byKey.get(key);
-          byKey.set(
-            key,
-            existing ? { ...existing, ...item, imageDataUrl: existing.imageDataUrl } : item
-          );
-        }
-        const merged = sortProducts(Array.from(byKey.values()));
-        await dbPutProducts(merged, false, workspaceIdRef.current);
+        const merged = await mergeCatalog(res.products, 'merge', workspaceIdRef.current);
         productsRef.current = merged;
         setProducts(merged);
       }
@@ -1845,7 +1775,7 @@ export function usePosStore(): PosStore {
 
   const loadBazaarCatalogProducts = useCallback(async () => {
     const catalogProducts = createBazaarCatalogProducts();
-    await dbPutProducts(catalogProducts, false, workspaceIdRef.current);
+    await mergeCatalog(catalogProducts, 'catalog', workspaceIdRef.current);
     await dbSetMeta('initialized', true, workspaceIdRef.current);
     const all = await dbGetAllProducts(workspaceIdRef.current);
     productsRef.current = sortProducts(all);
@@ -2522,6 +2452,26 @@ export function usePosStore(): PosStore {
 
   const isPracticeMode = false;
 
+  const clearProductJans = async () => {
+    if (!sessionUnlocked || !isAdminAuthorized) throw new Error('管理者でログインしてください。');
+    if (cartRef.current.length) throw new Error('会計を終了してから実行してください。');
+    if (settingsRef.current.spreadsheet.enabled && !isSheetWriteActive()) {
+      throw new Error('シートの書き込み設定と自動同期を確認してください。');
+    }
+    if (outboxRef.current.length) throw new Error('未送信のデータを同期してから実行してください。');
+    const { changed, pending } = await dbClearProductJans(isSheetWriteActive(), workspaceIdRef.current);
+    const updates = new Map(changed.map(p => [p.id, p]));
+    productsRef.current = productsRef.current.map(p => updates.get(p.id) ?? p);
+    setProducts(productsRef.current);
+    if (pending.length) {
+      outboxRef.current = [...outboxRef.current, ...pending];
+      setOutbox(outboxRef.current);
+      void flushOutbox();
+    }
+    void recordAudit('product_edit', `全商品のJAN登録を解除（${changed.length}件）`);
+    return changed.length;
+  };
+
   const [tenderPreview, setTenderPreview] = useState<number>();
   const customerDisplayState = useMemo<CustomerDisplayState>(() => {
     const phase: CustomerDisplayState['phase'] =
@@ -2656,6 +2606,7 @@ export function usePosStore(): PosStore {
     clearAllSales,
     resetAllTransactions,
     saveProduct,
+    clearProductJans,
     deleteProduct,
     adjustStock,
     togglePinProduct,

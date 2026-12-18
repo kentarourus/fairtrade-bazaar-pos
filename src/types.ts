@@ -18,6 +18,7 @@ export type CertificationBadgeId =
   | 'additive_free';
 
 export interface Product {
+  janSource?: 'pages' | 'external';
   id: string;
   jan: string; // Commercial JAN-13 / JAN-8 (may be empty for craft items using productCode)
   productCode?: string; // Supplier item number (e.g. Shapla Neer 39141, 8303)

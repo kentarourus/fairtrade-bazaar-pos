@@ -61,7 +61,7 @@ import { JanBarcodeSvg } from '../components/JanBarcodeSvg';
 import { CertificationBadgeList, CountryTag } from '../components/ProductBadges';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import { compressImageFile } from '../utils/image';
-import { formatJanDisplay, isValidJan, makeValidJan13, normalizeJan } from '../utils/jan';
+import { formatJanDisplay, isValidJan, normalizeJan } from '../utils/jan';
 import {
   exportBackupJson,
   exportProductsMasterCsv,
@@ -389,6 +389,27 @@ export function AdminView({
       setBarcodeRegTargetId((sameCo || remainingUnreg[0]).id);
     } else {
       setBarcodeRegTargetId('');
+    }
+  };
+
+  const [clearingJans, setClearingJans] = useState(false);
+  const clearAllJans = async () => {
+    const count = store.products.filter(p => p.jan).length;
+    const syncNote = store.settings.spreadsheet.enabled ? '連携シートにも反映します。' : '';
+    if (!count || clearingJans || !window.confirm(
+      `登録済みのJAN ${count}件をすべて空欄にしますか？${syncNote}\n品番・在庫・売上履歴は残ります。この操作は元に戻せません。`
+    )) return;
+    setClearingJans(true);
+    try {
+      const cleared = await store.clearProductJans();
+      openBarcodeRegModal();
+      setBarcodeRegCameraOpen(false);
+      setBarcodeRegTargetId('');
+      setBarcodeRegSuccess(`JANを${cleared}件解除しました。登録する商品を選んでください。`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'JANの一括解除に失敗しました。');
+    } finally {
+      setClearingJans(false);
     }
   };
 
@@ -981,6 +1002,12 @@ export function AdminView({
                   <ScanBarcode className="h-4 w-4 text-emerald-400" />
                   バーコード登録（未登録 {unregisteredJanCount}件）
                 </button>
+                {store.isAdminAuthorized && unregisteredJanCount < store.products.length && (
+                  <button type="button" onClick={clearAllJans} disabled={clearingJans}
+                    className="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-bold text-red-800 disabled:opacity-50">
+                    {clearingJans ? '解除中…' : '全JANを解除して再登録'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openNewForm()}
@@ -2249,7 +2276,7 @@ export function AdminView({
                     onClick={async () => {
                       if (
                         !window.confirm(
-                          '現在のPOS内の商品をスプレッドシートの内容で完全に置き換えます。よろしいですか？'
+                          'この端末の登録・解除済みJANと未送信の編集を保持し、その他の商品情報をシートで置き換えます。よろしいですか？'
                         )
                       ) {
                         return;
@@ -2765,19 +2792,6 @@ export function AdminView({
                     >
                       <Camera className="h-3.5 w-3.5" />
                       {janScannerOpen ? 'カメラ停止' : 'カメラでJAN読取'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const rand = String(Math.floor(100000 + Math.random() * 899999));
-                        setEditingForm({
-                          ...editingForm,
-                          jan: makeValidJan13(`490000${rand}`),
-                        });
-                      }}
-                      className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
-                    >
-                      テスト用生成
                     </button>
                   </div>
                 </div>

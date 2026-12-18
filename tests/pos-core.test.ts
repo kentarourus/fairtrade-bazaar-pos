@@ -424,6 +424,12 @@ it('10. 旧サンプル商品が残るブラウザも自動でR8の全57商品�
     await vi.waitFor(() =>
       expect(store!.products.find((p) => p.id === orange.id)?.jan).toBe('4524295002205')
     );
+    await store!.loadBazaarCatalogProducts();
+    expect((await dbGetAllProducts('default')).find(p => p.id === orange.id)?.jan).toBe('4524295002205');
+    await store!.importProducts([{ ...orange, id: 'csv-orange', jan: '' }], 'merge');
+    const stored = await dbGetAllProducts('default');
+    expect(stored).toHaveLength(57);
+    expect(stored.find(p => p.id === orange.id)?.jan).toBe('4524295002205');
     const afterScan = store!.addProductByJan('4524295002205', { playSound: false });
     expect(afterScan.status).toBe('added');
     expect(afterScan.productName).toBe(orange.name);

@@ -58,7 +58,7 @@ function normalizeWebAppUrl(url: string): string {
 }
 
 function stripImage(product: Product): Omit<Product, 'imageDataUrl'> {
-  const { imageDataUrl: _img, ...rest } = product;
+  const { imageDataUrl: _img, janSource: _source, ...rest } = product;
   return rest;
 }
 

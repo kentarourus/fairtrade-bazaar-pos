@@ -268,6 +268,48 @@ export async function dbPutProducts(
   await tx.done;
 }
 
+// Read and reconcile inside one transaction, including edits made during a network request.
+export async function dbReconcileProducts(
+  reconcile: (current: Product[], pending: OutboxEntry[]) => Product[], workspaceId?: string
+) {
+  const db = await getDb(workspaceId);
+  const tx = db.transaction(['products', 'outbox'], 'readwrite');
+  const store = tx.objectStore('products');
+  const current = await store.getAll();
+  const next = reconcile(current, await tx.objectStore('outbox').getAll());
+  const ids = new Set(next.map(p => p.id));
+  for (const p of current) if (!ids.has(p.id)) await store.delete(p.id);
+  for (const p of next) await store.put(hydrateProduct(p));
+  await tx.done;
+  return next;
+}
+
+export async function dbClearProductJans(sync: boolean, workspaceId?: string) {
+  const db = await getDb(workspaceId);
+  const tx = db.transaction(['products', 'outbox'], 'readwrite');
+  const products = tx.objectStore('products');
+  const pending: OutboxEntry[] = [];
+  const changed: Product[] = [];
+  const now = Date.now();
+  for (const original of await products.getAll()) {
+    if (!original.jan) continue;
+    const product: Product = { ...original, jan: '', janSource: 'pages', updatedAt: Math.max(now, original.updatedAt + 1) };
+    await products.put(product);
+    changed.push(product);
+    if (sync) {
+      const entry: OutboxEntry = {
+        id: 'ob-jan-' + crypto.randomUUID(), action: 'upsertProduct', entityId: product.id,
+        payload: { product }, baseUpdatedAt: original.updatedAt, createdAt: now,
+        retryCount: 0, nextRetryAt: 0,
+      };
+      await tx.objectStore('outbox').put(entry);
+      pending.push(entry);
+    }
+  }
+  await tx.done;
+  return { changed, pending };
+}
+
 export async function dbDeleteProduct(id: string, workspaceId?: string): Promise<void> {
   const db = await getDb(workspaceId);
   await db.delete('products', id);
