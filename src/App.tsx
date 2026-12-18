@@ -1,3 +1,4 @@
+import { useScreenAwake } from './hooks/useScreenAwake';
 import { useEffect, useState } from 'react';
 import { AlertTriangle, KeyRound, ShieldAlert, UserCheck, UserX, X } from 'lucide-react';
 import type { AppMode } from './types';
@@ -53,6 +54,7 @@ function PosApp() {
   const [mode, setMode] = useState<AppMode>(initial.mode);
   // Child displays must not answer their own pairing requests as a second register.
   const hostSync = useHostSync(store, mode === 'scanner' || mode === 'customer');
+  useScreenAwake(hostSync.devices.length > 0 && mode !== 'register');
   const [linkedRoom, setLinkedRoom] = useState<string>(initial.room);
   const [linkedChannelId, setLinkedChannelId] = useState<string | undefined>(initial.channelId);
   const [prefillAdminJan, setPrefillAdminJan] = useState<string | undefined>(undefined);

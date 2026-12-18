@@ -390,7 +390,8 @@ export class PosSyncHost {
     if (typeof window !== 'undefined' && this.pruneTimer === null) {
       this.pruneTimer = window.setInterval(() => {
         if (this.destroyed) return;
-        const cutoff = Date.now() - 75000;
+        if (this.relayEventSource?.readyState === 2) this.startRelayListener();
+        const cutoff = Date.now() - 120000;
         let removed = false;
         for (const [id, dev] of this.devices.entries()) {
           if (dev.lastSeenAt < cutoff) {
@@ -522,7 +523,9 @@ export class PosSyncHost {
     });
 
     const cleanup = () => {
-      this.connections.delete(conn.peer);
+      for (const [id, value] of this.connections) {
+        if (value === conn) this.connections.delete(id);
+      }
     };
     conn.on('close', cleanup);
     conn.on('error', cleanup);
@@ -803,15 +806,17 @@ export class PosSyncHost {
     }
   }
 
-  private sendViaPeer(peerId: string, env: WireEnvelope): void {
+  private sendViaPeer(peerId: string, env: WireEnvelope): boolean {
     const conn = this.connections.get(peerId);
     if (conn && conn.open) {
       try {
         conn.send(env);
+        return true;
       } catch {
-        // ignore
+        // fall back to relay
       }
     }
+    return false;
   }
 
   private replyToClient(clientId: string, preferred: TransportKind, msg: SyncMessage): void {
@@ -828,7 +833,8 @@ export class PosSyncHost {
       return;
     }
 
-    this.sendViaPeer(clientId, env);
+    const delivered = this.sendViaPeer(clientId, env);
+    if (delivered && preferred === 'peer' && msg.type === 'PONG') return;
     void publishToRelay(this.h2uTopic, env, this.roomCode, this.callbacks.relaySecret);
   }
 
@@ -977,6 +983,35 @@ export class PosSyncClient {
   private isReconnecting = false;
   private lastPolledId = '';
   private helloAttempts = 0;
+  private lastRecovery = -Infinity;
+
+  private resume = () => {
+    if (this.destroyed || this.authRejected || document.hidden || this.role !== 'scanner') return;
+    this.recover();
+  };
+
+  private recover(): void {
+    if (this.destroyed || this.authRejected || Date.now() - this.lastRecovery < 10000) return;
+    this.lastRecovery = Date.now();
+    const local = this.activeTransport === 'local';
+    if (!local) {
+      this.stopHandshakeTimers();
+      this.clearRelayErrorTimer();
+      this.relayEventSource?.close();
+      this.relayEventSource = null;
+      this.startRelayClient();
+      if (!this.conn?.open || this.isReconnecting) {
+        const old = this.peer;
+        this.peer = null;
+        this.conn = null;
+        old?.destroy();
+        this.startPeerUpgrade();
+      }
+    }
+    this.dispatchToHost({
+      msgId: makeMsgId(), senderId: this.clientId, target: 'host', payload: this.buildHelloPayload(),
+    });
+  }
   private pendingAcks = new Map<string, PendingAck>();
 
   private get topicNs(): string {
@@ -1020,6 +1055,11 @@ export class PosSyncClient {
 
   connect(): void {
     if (this.destroyed) return;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.resume);
+      window.addEventListener('online', this.resume);
+      window.addEventListener('pageshow', this.resume);
+    }
     this.callbacks.onStatusChange('connecting');
 
     // 1. Local BroadcastChannel
@@ -1042,12 +1082,12 @@ export class PosSyncClient {
     this.startPeerUpgrade();
   }
 
-  private stopHandshakeTimers(): void {
+  private stopHandshakeTimers(keepPolling = false): void {
     if (this.helloRetryTimer !== null) {
       clearInterval(this.helloRetryTimer);
       this.helloRetryTimer = null;
     }
-    if (this.pollFallbackTimer !== null) {
+    if (!keepPolling && this.pollFallbackTimer !== null) {
       clearInterval(this.pollFallbackTimer);
       this.pollFallbackTimer = null;
     }
@@ -1063,8 +1103,14 @@ export class PosSyncClient {
       const isRelay = this.activeTransport === 'relay';
       // Avoid ntfy.sh public rate limits on HTTPS relay (ping every 20s, timeout 55s); keep 5s/15s for local/P2P
       const pingIntervalMs = isRelay ? 20000 : 5000;
-      const staleTimeoutMs = isRelay ? 55000 : 15000;
+      const staleTimeoutMs = isRelay ? 55000 : 25000;
 
+      if (this.isReconnecting || now - this.lastPongAt > staleTimeoutMs) {
+        if (!this.isReconnecting) this.callbacks.onStatusChange('reconnecting', this.activeTransport, '親機に再接続しています…');
+        this.isReconnecting = true;
+        this.recover();
+        return;
+      }
       if (now - this.lastPingSentAt >= pingIntervalMs) {
         this.lastPingSentAt = now;
         this.dispatchToHost({
@@ -1075,20 +1121,6 @@ export class PosSyncClient {
         });
       }
 
-      if (now - this.lastPongAt > staleTimeoutMs) {
-        this.isReconnecting = true;
-        this.callbacks.onStatusChange(
-          'reconnecting',
-          this.activeTransport,
-          '親機レジとの応答が途絶えています。自動で再接続しています...'
-        );
-        this.dispatchToHost({
-          msgId: makeMsgId(),
-          senderId: this.clientId,
-          target: 'host',
-          payload: this.buildHelloPayload(),
-        });
-      }
     }, 5000);
   }
 
@@ -1102,9 +1134,10 @@ export class PosSyncClient {
   private markConnected(transport: TransportKind): void {
     if (this.destroyed || this.authRejected) return;
     this.lastPongAt = Date.now();
+    if (this.isReconnecting) this.activeTransport = transport;
     this.isReconnecting = false;
     this.clearRelayErrorTimer();
-    this.stopHandshakeTimers();
+    this.stopHandshakeTimers(transport === 'relay');
     if (
       !this.activeTransport ||
       transport === 'local' ||
@@ -1221,7 +1254,8 @@ export class PosSyncClient {
 
       this.pollFallbackTimer = window.setInterval(async () => {
         if (this.destroyed || this.authRejected) return;
-        if (this.activeTransport && !this.isReconnecting) return;
+        if (this.activeTransport && !this.isReconnecting &&
+            (this.activeTransport !== 'relay' || this.relayEventSource?.readyState === 1)) return;
         try {
           const since = this.lastPolledId || '15s';
           const res = await fetch(`${RELAY_BASE}/${this.h2uTopic}/json?poll=1&since=${since}`);
@@ -1251,11 +1285,23 @@ export class PosSyncClient {
 
       peer.on('open', () => {
         if (this.destroyed || this.authRejected || this.activeTransport === 'local') return;
+        if (this.peer !== peer) return;
         const targetPeerId = `${PEER_PREFIX}${this.topicNs}`;
         const conn = peer.connect(targetPeerId, { reliable: true });
         this.conn = conn;
 
+        const lost = () => {
+          if (this.conn !== conn || this.destroyed || this.authRejected) return;
+          this.conn = null;
+          if (this.activeTransport !== 'peer') return;
+          this.isReconnecting = true;
+          this.callbacks.onStatusChange('reconnecting', 'peer', '親機に再接続しています…');
+          this.recover();
+        };
+        conn.on('close', lost);
+        conn.on('error', lost);
         conn.on('open', () => {
+          if (this.conn !== conn) return;
           if (this.destroyed || this.authRejected) return;
           conn.send({
             msgId: makeMsgId(),
@@ -1266,6 +1312,7 @@ export class PosSyncClient {
         });
 
         conn.on('data', (raw) => {
+          if (this.conn !== conn) return;
           if (!raw || typeof raw !== 'object') return;
           const maybeEnv = raw as Partial<WireEnvelope>;
           if (maybeEnv.payload) {
@@ -1349,6 +1396,7 @@ export class PosSyncClient {
       this.callbacks.onScanResult?.(msg.feedback, msg.requestId);
     } else if (msg.type === 'PONG') {
       if (this.activeTransport) {
+        if (this.isReconnecting) this.activeTransport = transport;
         this.isReconnecting = false;
         this.clearRelayErrorTimer();
         this.callbacks.onStatusChange('connected', this.activeTransport);
@@ -1373,6 +1421,7 @@ export class PosSyncClient {
     if (this.conn && this.conn.open) {
       try {
         this.conn.send(env);
+        if (env.payload?.type === 'PING' && this.activeTransport === 'peer') return;
       } catch {
         // relay below guarantees delivery
       }
@@ -1461,6 +1510,11 @@ export class PosSyncClient {
   }
 
   disconnect(): void {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.resume);
+      window.removeEventListener('online', this.resume);
+      window.removeEventListener('pageshow', this.resume);
+    }
     this.janReplies.forEach((reply) => reply({ error: '親機との接続が終了しました。' }));
     // Notify host immediately on local/peer channels so closed tabs don't remain as ghost devices
     if (!this.destroyed && (this.activeTransport === 'local' || this.activeTransport === 'peer')) {
