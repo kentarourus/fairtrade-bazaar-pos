@@ -100,16 +100,34 @@ export async function initBarcodeEngine(mode: ScanTargetMode): Promise<ScannerEn
 export async function scanVideoFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
-  mode: ScanTargetMode
+  mode: ScanTargetMode,
+  square = false
 ): Promise<string | null> {
   if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
     return null;
   }
 
+  // Match the centered object-cover preview for both detection engines.
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const sw = square ? Math.min(vw, vh) : vw;
+  const sh = square ? sw : vh;
+  const scale = Math.min(1, (mode === 'jan' ? 1080 : 960) / sw, 1280 / sh);
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  function drawFrame() {
+    if (canvas.width !== dw) canvas.width = dw;
+    if (canvas.height !== dh) canvas.height = dh;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx?.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, dw, dh);
+    return ctx;
+  }
+  const cropped = square ? drawFrame() : null;
+  if (square && !cropped) return null;
   const native = await getNativeDetector(mode);
   if (native) {
     try {
-      const results = await native.detect(video);
+      const results = await native.detect(square ? canvas : video);
       for (const r of results) {
         const val = r.rawValue?.trim();
         if (!val) continue;
@@ -136,22 +154,8 @@ export async function scanVideoFrame(
 
   await ensureZxingReady();
 
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-
-  // Match native detection and the uncropped preview, including the frame edges.
-  const maxTargetWidth = mode === 'jan' ? 1080 : 960;
-  const scale = Math.min(1, maxTargetWidth / vw, 1280 / vh);
-  const dw = Math.max(1, Math.round(vw * scale));
-  const dh = Math.max(1, Math.round(vh * scale));
-
-  if (canvas.width !== dw) canvas.width = dw;
-  if (canvas.height !== dh) canvas.height = dh;
-
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = cropped ?? drawFrame();
   if (!ctx) return null;
-  ctx.drawImage(video, 0, 0, dw, dh);
-
   const imageData = ctx.getImageData(0, 0, dw, dh);
   const results = await readBarcodes(imageData, {
     formats: mode === 'jan' ? ['EAN-13', 'EAN-8', 'Code128'] : ['QRCode'],

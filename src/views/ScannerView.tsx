@@ -592,6 +592,7 @@ export function ScannerView({
             {status === 'connected' || status === 'reconnecting' ? (
               <BarcodeScanner
                 mode="jan"
+                square
                 active
                 paused={(registering ? !!registerJan : manualPause) || paymentPaused || status !== 'connected'}
                 cooldownMs={1400}
@@ -618,7 +619,7 @@ export function ScannerView({
                 }
               />
             ) : (
-              <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
+              <div className="flex aspect-square flex-col items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
                 {status === 'error' ? (
                   <WifiOff className="h-9 w-9 text-red-400" />
                 ) : (

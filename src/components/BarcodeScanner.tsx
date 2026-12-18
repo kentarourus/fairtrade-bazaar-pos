@@ -15,6 +15,7 @@ import { unlockAudio } from '../utils/sound';
 
 interface BarcodeScannerProps {
   mode?: ScanTargetMode;
+  square?: boolean;
   active?: boolean;
   paused?: boolean;
   cooldownMs?: number;
@@ -25,6 +26,7 @@ interface BarcodeScannerProps {
 
 export function BarcodeScanner({
   mode = 'jan',
+  square = false,
   active = true,
   paused = false,
   cooldownMs = 1400,
@@ -169,7 +171,7 @@ export function BarcodeScanner({
             scanning = true;
             try {
               const frameGeneration = generation.current;
-              const code = await scanVideoFrame(videoRef.current, canvasRef.current, mode);
+              const code = await scanVideoFrame(videoRef.current, canvasRef.current, mode, square);
               if (cancelled) return;
               if (frameGeneration !== generation.current || document.hidden) {
                 missingSince = null;
@@ -218,7 +220,7 @@ export function BarcodeScanner({
       if (rafTimer !== null) clearTimeout(rafTimer);
       stopStream();
     };
-  }, [active, mode, cooldownMs, selectedDeviceId, restartNonce]);
+  }, [active, mode, square, cooldownMs, selectedDeviceId, restartNonce]);
 
   const toggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0];
@@ -260,7 +262,7 @@ export function BarcodeScanner({
     <div
       onClick={() => unlockAudio()}
       className={`relative w-full overflow-hidden rounded-2xl bg-[#1A1715] text-white transition-all ${borderFlashClass} ${
-        mode === 'qr' ? 'aspect-[4/3] sm:aspect-[16/10]' : 'aspect-[4/3]'
+        square ? 'aspect-square' : mode === 'qr' ? 'aspect-[4/3] sm:aspect-[16/10]' : 'aspect-[4/3]'
       }`}
     >
       <video
@@ -268,7 +270,7 @@ export function BarcodeScanner({
         playsInline
         muted
         autoPlay
-        className={mode === 'jan' ? 'h-full w-full object-contain' : 'h-full w-full object-cover'}
+        className={square ? 'absolute inset-0 h-full w-full object-cover object-center' : mode === 'jan' ? 'h-full w-full object-contain' : 'h-full w-full object-cover'}
       />
       <canvas ref={canvasRef} className="hidden" />
 
