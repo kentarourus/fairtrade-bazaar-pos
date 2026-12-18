@@ -16,7 +16,7 @@ vi.mock('peerjs', () => ({
   },
 }));
 
-function createGasTestHarness() {
+function createGasTestHarness(busy = false) {
   class MockSheet {
     name: string;
     rows: unknown[][] = [];
@@ -119,6 +119,8 @@ function createGasTestHarness() {
     LockService: {
       getScriptLock: () => ({
         waitLock() {},
+        tryLock: () => !busy,
+        hasLock: () => !busy,
         releaseLock() {},
       }),
     },
@@ -709,4 +711,11 @@ describe('Apps Script Auth, Multi-Register Sync, Device Host/Client & Excel Temp
     expect(resolveCatalogProductImage({ productCode: '43124' })).toContain('product-images/43124.jpg');
     expect(resolveCatalogProductImage({ productCode: '43125' })).toContain('product-images/43125.jpg');
   });
+});
+
+it('refuses a busy write before registering a session', () => {
+  const { post, props } = createGasTestHarness(true);
+  expect(post({action:'registerSession', writeKey:'secret-write-key', code4:'1234', passHash:'hash'}))
+    .toEqual({ok:false,error:'LOCK_BUSY'});
+  expect(props.has('POS_SESSION_CODE')).toBe(false);
 });

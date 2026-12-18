@@ -686,7 +686,8 @@ export function usePosStore(): PosStore {
       const snapshot = [...outboxRef.current];
       for (const entry of snapshot) {
         if (entry.nextRetryAt > now && entry.retryCount > 0) {
-          continue;
+          lastError = entry.lastError || '未送信のデータを再試行します。';
+          break;
         }
         let res;
         if (entry.action === 'recordSale') {
@@ -851,7 +852,10 @@ export function usePosStore(): PosStore {
     try {
       // First flush any pending product edits/deletes/cash counts in outbox
       if (outboxRef.current.length > 0) {
-        await flushOutbox();
+        const flushed = await flushOutbox();
+        if (!flushed.ok || flushed.remaining > 0) {
+          return { ok: false, error: flushed.error || '未送信のデータを処理中です。' };
+        }
       }
 
       const sentProducts = productsRef.current;

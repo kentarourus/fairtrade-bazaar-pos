@@ -598,7 +598,9 @@ function doPost(e) {
       });
     }
 
-    lock.waitLock(15000);
+    if (!lock.tryLock(8000)) {
+      return jsonOutput({ ok: false, error: 'LOCK_BUSY' });
+    }
     const action = body.action || '';
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
@@ -628,7 +630,14 @@ function doPost(e) {
 
       const pSheet = getOrCreateSheet_(ss, SHEET_PRODUCTS, PRODUCT_DEFAULT_HEADERS);
       const existingLastRow = pSheet.getLastRow();
+      // A full sync only inserts missing products. Avoid re-reading the entire sheet per existing ID.
+      const idColumn = resolveColumnMap_(pSheet, PRODUCT_COL_ALIASES).id;
+      const knownIds = new Set(idColumn && existingLastRow > 1
+        ? pSheet.getRange(2, idColumn, existingLastRow - 1, 1).getValues().map(function (row) {
+            return String(row[0] || '').trim();
+          }) : []);
       incomingProducts.forEach(function (p) {
+        if (p.id && knownIds.has(String(p.id).trim())) return;
         upsertSingleProductRow_(ss, p, { onlyIfMissing: true });
       });
 
@@ -785,7 +794,7 @@ function doPost(e) {
     return jsonOutput({ ok: false, error: String(err && err.message ? err.message : err) });
   } finally {
     try {
-      lock.releaseLock();
+      if (lock.hasLock()) lock.releaseLock();
     } catch (_) {}
   }
 }

@@ -154,7 +154,34 @@ export function saveSheetAuthToken(url: string, token: string): void {
   }
 }
 
+// Serialize writes per deployment. Only retry a refusal before the write began.
+const writes = new Map<string, Promise<SheetActionResult>>();
+
 async function postToGas(
+  webAppUrl: string,
+  payload: Record<string, unknown>,
+  writeKey = getSheetWriteKey(webAppUrl)
+): Promise<SheetActionResult> {
+  const url = normalizeWebAppUrl(webAppUrl);
+  const previous = writes.get(url);
+  const task = (async () => {
+    if (previous) await previous.catch(() => undefined);
+    for (let attempt = 0; ; attempt++) {
+      const result = await sendToGas(url, payload, writeKey);
+      if (result.ok || !/^(?:LOCK_BUSY|ロックのタイムアウト|Lock timeout)/i.test(result.error ?? '')) return result;
+      if (attempt >= 2) return { ok: false, error: 'シートが処理中のため送信できませんでした。未送信件数を確認してください。' };
+      await new Promise(resolve => setTimeout(resolve, 1500 * 2 ** attempt + Math.random() * 1000));
+    }
+  })();
+  writes.set(url, task);
+  try {
+    return await task;
+  } finally {
+    if (writes.get(url) === task) writes.delete(url);
+  }
+}
+
+async function sendToGas(
   webAppUrl: string,
   payload: Record<string, unknown>,
   writeKey = getSheetWriteKey(webAppUrl)
