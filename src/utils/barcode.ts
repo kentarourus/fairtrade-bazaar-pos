@@ -171,7 +171,7 @@ export async function scanVideoFrame(
     if (!r.isValid || !r.text) continue;
     if (mode === 'jan') {
       const clean = normalizeJan(r.text);
-      if (/^\d{5,6}$/.test(r.text) || isSupportedBarcode(clean)) return clean;
+      if (/^\d{5,6}$/.test(clean) || isSupportedBarcode(clean)) return clean;
     } else {
       return r.text.trim();
     }

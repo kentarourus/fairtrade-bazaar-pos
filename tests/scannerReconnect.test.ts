@@ -48,3 +48,25 @@ it('restores scanner peer after a close, without relaying healthy pings or repla
   await vi.advanceTimersByTimeAsync(60000);
   expect(peers).toHaveLength(2);
 });
+
+it('recovers a missed next-customer update and ignores delayed payment messages', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('BroadcastChannel', undefined);
+  vi.stubGlobal('EventSource', undefined);
+  const phases: string[] = [];
+  const client = new PosSyncClient('1234','scanner','test',{
+    onStatusChange:vi.fn(),
+    onCustomerState:s=>phases.push(s.phase),
+    onScannerState:s=>phases.push(s.phase),
+  });
+  client.connect();
+  peers[0].handlers.get('open')();
+  const send = peers[0].link.handlers.get('data');
+  send({msgId:'w',payload:{type:'WELCOME'}});
+  send({msgId:'a',payload:{type:'CUSTOMER_STATE',state:{phase:'completed',updatedAt:10}}});
+  send({msgId:'b',payload:{type:'PONG',scannerState:{phase:'idle',updatedAt:20}}});
+  send({msgId:'c',payload:{type:'CUSTOMER_STATE',state:{phase:'completed',updatedAt:10}}});
+  send({msgId:'d',payload:{type:'PONG',scannerState:{phase:'completed',updatedAt:10}}});
+  expect(phases).toEqual(['completed','idle']);
+  client.disconnect();
+});

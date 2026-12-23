@@ -90,7 +90,11 @@ export function ScannerView({
   const [registerJan, setRegisterJan] = useState<string | null>(null);
   const [waitingForApproval, setWaitingForApproval] = useState(false);
   const registering = registerJan !== null;
-  const [paymentPaused, setPaymentPaused] = useState(false);
+  const [paymentPhase, setPaymentPhase] = useState<'payment' | 'completed' | null>(null);
+  const paymentPaused = paymentPhase !== null;
+  const pauseHint = paymentPhase === 'completed'
+    ? '親機で「次のお客様へ」を押してください'
+    : '追加する場合は親機で「商品選択に戻る」を押してください';
   const awake = useScreenAwake(status === 'connected' || status === 'reconnecting');
   const [statusError, setStatusError] = useState<string | undefined>(undefined);
   const [pendingAckCount, setPendingAckCount] = useState<number>(0);
@@ -165,7 +169,14 @@ export function ScannerView({
   }, []);
 
   useEffect(() => {
-    setPaymentPaused(false);
+    setPaymentPhase(null);
+    setHostSummary(null);
+    setLastAddedItem(null);
+    setLastFeedback(null);
+    setHistory([]);
+    setManualPause(false);
+    setWaitingForApproval(false);
+    setPendingAckCount(0);
     if (!activeRoom) {
       clientRef.current?.disconnect();
       clientRef.current = null;
@@ -213,8 +224,13 @@ export function ScannerView({
         onWelcome: (info) => {
           setHostSummary(info);
         },
+        onScannerState: (state) => {
+          setPaymentPhase(state.phase === 'completed' ? 'completed' : state.tenderPreview != null ? 'payment' : null);
+          if (state.phase !== 'scanning') setLastAddedItem(null);
+          setHostSummary(state);
+        },
         onCustomerState: (state: CustomerDisplayState) => {
-          setPaymentPaused(state.phase === 'completed' || state.tenderPreview !== undefined);
+          setPaymentPhase(state.phase === 'completed' ? 'completed' : state.tenderPreview != null ? 'payment' : null);
           if (state.phase !== 'scanning') {
             setLastAddedItem(null);
           } else {
@@ -239,11 +255,9 @@ export function ScannerView({
           if (fb.status === 'added') {
             setLastAddedItem(fb);
             playBeepOk(soundRef.current, soundPresetRef.current);
-            vibrate(40);
             setFlashState('ok');
           } else if (fb.status === 'undone') {
             playBeepUndo(soundRef.current);
-            vibrate([25, 25, 25]);
             setFlashState('ok');
             if (fb.cartQuantity === 0) {
               setLastAddedItem(null);
@@ -256,7 +270,6 @@ export function ScannerView({
             }
           } else {
             playBeepError(soundRef.current);
-            vibrate([90, 50, 90]);
             setFlashState('error');
           }
           window.setTimeout(() => setFlashState('idle'), 500);
@@ -325,8 +338,22 @@ export function ScannerView({
   const handleManualSend = (e: React.FormEvent) => {
     e.preventDefault();
     unlockAudio();
-    const clean = normalizeJan(manualJan);
-    if (!clean) return;
+    const raw = manualJan.trim();
+    if (!raw) return;
+    const clean = normalizeJan(raw);
+    if (!clean) {
+      playBeepError(soundRef.current);
+      setLastFeedback({
+        id: `invalid-${Date.now()}`,
+        jan: raw,
+        status: 'not_found',
+        message: '有効なJAN（8桁/13桁）・品番・英数字コードを入力してください（ハイフンや空白なし）',
+        timestamp: Date.now(),
+      });
+      setFlashState('error');
+      window.setTimeout(() => setFlashState('idle'), 500);
+      return;
+    }
     handleJanDetected(clean);
     setManualJan('');
   };
@@ -577,14 +604,20 @@ export function ScannerView({
 
             <div className="flex items-center justify-between gap-2">
               <span role="status" className="text-sm font-bold text-emerald-900">
-                {paymentPaused ? '支払い中・自動停止' : manualPause ? 'カメラ待機中' : 'カメラ読取'}
+                {paymentPhase === 'completed' ? 'お釣り受け渡し中' : paymentPaused ? '支払い中・自動停止' : manualPause ? 'カメラ待機中' : 'カメラ読取'}
                 {awake && <span className="block text-xs font-normal">画面の点灯を維持</span>}
               </span>
-              <button type="button" aria-pressed={manualPause}
+              {paymentPaused ? (
+                <button type="button" disabled={status !== 'connected'}
+                  onClick={() => clientRef.current?.requestState()}
+                  className="min-h-11 rounded-xl bg-emerald-800 px-4 text-sm font-bold text-white">
+                  親機の状態を確認
+                </button>
+              ) : <button type="button" aria-pressed={manualPause}
                 onClick={() => setManualPause(v => !v)}
                 className="min-h-11 rounded-xl bg-emerald-100 px-4 text-sm font-bold text-emerald-950">
                 {manualPause ? '読み取りを再開' : '読み取りを一時停止'}
-              </button>
+              </button>}
             </div>
             </>}
             {/* Main JAN Camera Scanner */}
@@ -612,7 +645,7 @@ export function ScannerView({
                 }}
                 flashState={flashState}
                 overlayMessage={
-                  paymentPaused ? '支払い中・読み取り一時停止' :
+                  paymentPaused ? pauseHint :
                   registering ? '登録するJANを読み取ってください' :
                   manualPause ? '接続を保ったまま待機しています' :
                   status !== 'connected' ? '再接続中・読み取り一時停止' : undefined

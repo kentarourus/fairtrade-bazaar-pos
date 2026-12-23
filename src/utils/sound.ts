@@ -53,7 +53,7 @@ function getAudioContext(): AudioContext | null {
   if (!audioCtx) {
     audioCtx = new AudioContextCtor();
   }
-  if (audioCtx.state === 'suspended') {
+  if (audioCtx.state !== 'running') {
     audioCtx.resume().catch(() => {});
   }
   return audioCtx;
@@ -62,7 +62,7 @@ function getAudioContext(): AudioContext | null {
 export function unlockAudio(): void {
   const ctx = getAudioContext();
   if (!ctx) return;
-  if (ctx.state === 'suspended') {
+  if (ctx.state !== 'running') {
     ctx.resume().catch(() => {});
   }
   // Play a silent 1-sample buffer once to reliably unlock iOS Safari audio output
@@ -136,6 +136,7 @@ export function playScanCapture(enabled = true): void {
  * Crisp, pleasant store POS scan confirmation sound.
  */
 export function playBeepOk(enabled = true, presetOverride?: ScannerSoundPreset): void {
+  if (!enabled) return;
   if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
     try {
       navigator.vibrate(40);
@@ -143,7 +144,6 @@ export function playBeepOk(enabled = true, presetOverride?: ScannerSoundPreset):
       // ignore unsupported vibration
     }
   }
-  if (!enabled) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -230,6 +230,7 @@ export function playBeepOk(enabled = true, presetOverride?: ScannerSoundPreset):
  * Distinct soft descending two-tone played when undoing/removing the last scanned item.
  */
 export function playBeepUndo(enabled = true): void {
+  if (!enabled) return;
   if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
     try {
       navigator.vibrate([25, 30, 25]);
@@ -237,7 +238,6 @@ export function playBeepUndo(enabled = true): void {
       // ignore
     }
   }
-  if (!enabled) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -263,6 +263,7 @@ export function playBeepUndo(enabled = true): void {
  * Clear, non-harsh double low alert tone for unregistered barcodes or stock shortage.
  */
 export function playBeepError(enabled = true): void {
+  if (!enabled) return;
   if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
     try {
       navigator.vibrate([80, 60, 120]);
@@ -270,7 +271,6 @@ export function playBeepError(enabled = true): void {
       // ignore
     }
   }
-  if (!enabled) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -301,6 +301,7 @@ export function playBeepError(enabled = true): void {
  * Warm three-note checkout completion chime.
  */
 export function playCashRegister(enabled = true): void {
+  if (!enabled) return;
   if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
     try {
       navigator.vibrate([35, 35, 70]);
@@ -308,7 +309,6 @@ export function playCashRegister(enabled = true): void {
       // ignore
     }
   }
-  if (!enabled) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 

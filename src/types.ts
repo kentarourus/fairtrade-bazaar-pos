@@ -394,6 +394,7 @@ export type SyncMessage =
     }
   | {
       type: 'PONG';
+      scannerState?: Pick<CustomerDisplayState, 'phase' | 'updatedAt' | 'tenderPreview' | 'totalAmount' | 'totalCount' | 'bazaarName'>;
       ts: number;
     }
   | {

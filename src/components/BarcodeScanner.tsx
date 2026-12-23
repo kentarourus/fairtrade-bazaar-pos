@@ -75,6 +75,7 @@ export function BarcodeScanner({
     let cancelled = false;
     let rafTimer: number | null = null;
     let scanning = false;
+    let cleanupVisibility: (() => void) | null = null;
 
     const stopStream = () => {
       if (streamRef.current) {
@@ -156,8 +157,33 @@ export function BarcodeScanner({
           // ignore
         }
 
+        const onTrackEnded = () => {
+          if (!cancelled && active && !document.hidden) {
+            setRestartNonce((n) => n + 1);
+          }
+        };
+        const onVisibility = () => {
+          if (cancelled || document.hidden) return;
+          const activeTrack = streamRef.current?.getVideoTracks()[0];
+          if (!activeTrack || activeTrack.readyState === 'ended') {
+            setRestartNonce((n) => n + 1);
+          } else if (!pauseRef.current && videoRef.current?.paused) {
+            void videoRef.current.play().catch(() => {});
+          }
+        };
+        track?.addEventListener('ended', onTrackEnded);
+        document.addEventListener('visibilitychange', onVisibility);
+
         const videoEl = videoRef.current;
-        if (!videoEl || cancelled) return;
+        if (!videoEl || cancelled) {
+          track?.removeEventListener('ended', onTrackEnded);
+          document.removeEventListener('visibilitychange', onVisibility);
+          return;
+        }
+        cleanupVisibility = () => {
+          track?.removeEventListener('ended', onTrackEnded);
+          document.removeEventListener('visibilitychange', onVisibility);
+        };
         videoEl.srcObject = stream;
         await videoEl.play();
         if (cancelled) return;
@@ -218,6 +244,7 @@ export function BarcodeScanner({
     return () => {
       cancelled = true;
       if (rafTimer !== null) clearTimeout(rafTimer);
+      cleanupVisibility?.();
       stopStream();
     };
   }, [active, mode, square, cooldownMs, selectedDeviceId, restartNonce]);
@@ -246,7 +273,9 @@ export function BarcodeScanner({
 
   const switchCamera = () => {
     if (devices.length <= 1) return;
-    const currentIdx = devices.findIndex((d) => d.deviceId === selectedDeviceId);
+    const activeTrackDeviceId =
+      selectedDeviceId || streamRef.current?.getVideoTracks()[0]?.getSettings?.().deviceId || '';
+    const currentIdx = devices.findIndex((d) => d.deviceId === activeTrackDeviceId);
     const nextIdx = (currentIdx + 1) % devices.length;
     setSelectedDeviceId(devices[nextIdx].deviceId);
   };

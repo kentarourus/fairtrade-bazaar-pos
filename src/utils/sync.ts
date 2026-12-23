@@ -215,7 +215,8 @@ async function publishToRelay(
   topic: string,
   env: WireEnvelope,
   code4: string,
-  relaySecret?: string
+  relaySecret?: string,
+  keepalive = false
 ): Promise<boolean> {
   try {
     const body = await encodeEnvelopeForRelay(env, code4, relaySecret);
@@ -225,6 +226,7 @@ async function publishToRelay(
         'Content-Type': 'text/plain;charset=utf-8',
       },
       body,
+      ...(keepalive ? { keepalive: true } : {}),
     });
     return res.ok;
   } catch {
@@ -338,6 +340,7 @@ export class PosSyncHost {
   private processedScanAcks = new Map<string, ScanFeedback>(); // Idempotency cache for retried scans
   private channel: BroadcastChannel | null = null;
   private relayEventSource: EventSource | null = null;
+  private relayReconnectTimer: number | null = null;
   private pruneTimer: number | null = null;
   private relayReady = false;
   private peerReady = false;
@@ -445,6 +448,24 @@ export class PosSyncHost {
 
       es.onerror = () => {
         if (this.destroyed) return;
+        if (es.readyState === 2) {
+          this.relayReady = false;
+          if (!this.peerReady && this.relayReconnectTimer === null && typeof window !== 'undefined') {
+            this.callbacks.onStatusChange(
+              'starting',
+              'HTTPSリレーへ再接続しています...'
+            );
+          }
+          if (this.relayReconnectTimer === null && typeof window !== 'undefined') {
+            this.relayReconnectTimer = window.setTimeout(() => {
+              this.relayReconnectTimer = null;
+              if (!this.destroyed && this.relayEventSource === es) {
+                this.startRelayListener();
+              }
+            }, 3000);
+          }
+          return;
+        }
         if (!this.relayReady && !this.peerReady) {
           this.callbacks.onStatusChange(
             'starting',
@@ -777,7 +798,15 @@ export class PosSyncHost {
       case 'PING': {
         if (!this.isAuthorized(senderId)) return;
         this.touchDevice(senderId);
-        this.replyToClient(senderId, transport, { type: 'PONG', ts: msg.ts });
+        // Keep the scanner interlock current even if a large cart update was lost.
+        if (this.devices.get(senderId)?.role === 'scanner') {
+          const { phase, updatedAt, tenderPreview, totalAmount, totalCount, bazaarName } =
+            this.callbacks.getLatestCustomerState();
+          this.replyToClient(senderId, transport, { type: 'PONG', ts: msg.ts,
+            scannerState: { phase, updatedAt, tenderPreview, totalAmount, totalCount, bazaarName } });
+        } else {
+          this.replyToClient(senderId, transport, { type: 'PONG', ts: msg.ts });
+        }
         break;
       }
       case 'GOODBYE': {
@@ -883,6 +912,10 @@ export class PosSyncHost {
       clearInterval(this.pruneTimer);
       this.pruneTimer = null;
     }
+    if (this.relayReconnectTimer !== null) {
+      clearTimeout(this.relayReconnectTimer);
+      this.relayReconnectTimer = null;
+    }
 
     if (this.relayEventSource) {
       this.relayEventSource.close();
@@ -921,6 +954,7 @@ export class PosSyncHost {
 export type ClientStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
 export interface SyncClientCallbacks {
+  onScannerState?: (state: NonNullable<Extract<SyncMessage, {type:'PONG'}>['scannerState']>) => void;
   onStatusChange: (
     status: ClientStatus,
     transport?: TransportKind,
@@ -980,18 +1014,21 @@ export class PosSyncClient {
   private relayErrorTimer: number | null = null;
   private lastPongAt = 0;
   private lastPingSentAt = 0;
+  private lastCustomerStateAt = 0;
+  private handledScanResultIds = createDeduper();
   private isReconnecting = false;
   private lastPolledId = '';
   private helloAttempts = 0;
   private lastRecovery = -Infinity;
 
-  private resume = () => {
-    if (this.destroyed || this.authRejected || document.hidden || this.role !== 'scanner') return;
-    this.recover();
+  private resume = (ev?: Event) => {
+    if (this.destroyed || this.authRejected || document.hidden) return;
+    if (this.role !== 'scanner' && this.role !== 'customer') return;
+    this.recover(ev?.type === 'online');
   };
 
-  private recover(): void {
-    if (this.destroyed || this.authRejected || Date.now() - this.lastRecovery < 10000) return;
+  private recover(force = false): void {
+    if (this.destroyed || this.authRejected || (!force && Date.now() - this.lastRecovery < 10000)) return;
     this.lastRecovery = Date.now();
     const local = this.activeTransport === 'local';
     if (!local) {
@@ -1247,7 +1284,7 @@ export class PosSyncClient {
       }, 500);
 
       this.helloRetryTimer = window.setInterval(() => {
-        if (!this.activeTransport && !this.destroyed && !this.authRejected) {
+        if ((!this.activeTransport || this.isReconnecting) && !this.destroyed && !this.authRejected) {
           sendHelloViaRelay();
         }
       }, 2500);
@@ -1381,6 +1418,9 @@ export class PosSyncClient {
       });
     } else if (msg.type === 'CUSTOMER_STATE') {
       if (!this.authHash || this.activeTransport) {
+        const ts = Number(msg.state?.updatedAt || 0);
+        if (ts > 0 && ts < this.lastCustomerStateAt) return;
+        if (ts > 0) this.lastCustomerStateAt = ts;
         this.markConnected(transport);
         this.callbacks.onCustomerState?.(msg.state);
       }
@@ -1393,9 +1433,14 @@ export class PosSyncClient {
         this.pendingAcks.delete(msg.requestId);
         this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
       }
+      if (this.handledScanResultIds(msg.requestId)) return;
       this.callbacks.onScanResult?.(msg.feedback, msg.requestId);
     } else if (msg.type === 'PONG') {
       if (this.activeTransport) {
+        if (this.role === 'scanner' && msg.scannerState && msg.scannerState.updatedAt > this.lastCustomerStateAt) {
+          this.lastCustomerStateAt = msg.scannerState.updatedAt;
+          this.callbacks.onScannerState?.(msg.scannerState);
+        }
         if (this.isReconnecting) this.activeTransport = transport;
         this.isReconnecting = false;
         this.clearRelayErrorTimer();
@@ -1440,14 +1485,37 @@ export class PosSyncClient {
       };
       this.dispatchToHost(env);
 
-      if (typeof window !== 'undefined' && attempt < 3) {
-        const timer = window.setTimeout(() => {
-          if (this.pendingAcks.has(requestId)) {
-            sendAttempt(attempt + 1);
-          }
-        }, 3200);
-        this.pendingAcks.set(requestId, { env, attempts: attempt, timer });
-        this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
+      if (typeof window !== 'undefined') {
+        if (attempt < 3) {
+          const timer = window.setTimeout(() => {
+            if (this.pendingAcks.has(requestId)) {
+              sendAttempt(attempt + 1);
+            }
+          }, 3200);
+          this.pendingAcks.set(requestId, { env, attempts: attempt, timer });
+          this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
+        } else {
+          // Final attempt: clear pending spinner and report failure if host still does not ACK
+          const timer = window.setTimeout(() => {
+            if (!this.pendingAcks.has(requestId)) return;
+            this.pendingAcks.delete(requestId);
+            this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
+            if (!this.handledScanResultIds(requestId)) {
+              this.callbacks.onScanResult?.(
+                {
+                  id: `timeout-${requestId}`,
+                  jan: payload.type === 'SCAN_BARCODE' ? payload.jan : payload.type === 'SCAN_UNDO' ? payload.jan || '' : '',
+                  status: 'not_found',
+                  message: '親機レジからの応答がタイムアウトしました。接続状態を確認してもう一度スキャンしてください。',
+                  timestamp: Date.now(),
+                },
+                requestId
+              );
+            }
+          }, 4000);
+          this.pendingAcks.set(requestId, { env, attempts: attempt, timer });
+          this.callbacks.onScanDeliveryState?.(this.pendingAcks.size);
+        }
       }
     };
     sendAttempt(1);
@@ -1516,8 +1584,8 @@ export class PosSyncClient {
       window.removeEventListener('pageshow', this.resume);
     }
     this.janReplies.forEach((reply) => reply({ error: '親機との接続が終了しました。' }));
-    // Notify host immediately on local/peer channels so closed tabs don't remain as ghost devices
-    if (!this.destroyed && (this.activeTransport === 'local' || this.activeTransport === 'peer')) {
+    // Notify host immediately on local/peer/relay channels so closed tabs don't remain as ghost devices
+    if (!this.destroyed && this.activeTransport) {
       const bye: WireEnvelope = {
         msgId: makeMsgId(),
         senderId: this.clientId,
@@ -1526,7 +1594,8 @@ export class PosSyncClient {
       };
       try {
         if (this.activeTransport === 'local') this.channel?.postMessage(bye);
-        else if (this.conn?.open) this.conn.send(bye);
+        else if (this.activeTransport === 'peer' && this.conn?.open) this.conn.send(bye);
+        else void publishToRelay(this.u2hTopic, bye, this.roomCode, this.relaySecret, true);
       } catch {
         // ignore
       }
