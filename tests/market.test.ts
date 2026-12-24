@@ -158,3 +158,26 @@ it('レジ画面の商品検索も全角品番・全角英字に対応して対�
     container.remove();
   }
 });
+
+it('在庫ありのみは売切・割当ゼロを除外し、解除すると全商品に戻る', () => {
+  const { store, hostSync, container, root, click } = fixture();
+  try {
+    store.products[0].stock = 0;
+    store.products[1].offlineQuota = 0;
+    flushSync(() => root.render(createElement(RegisterView, {
+      store, hostSync, onGoHome: vi.fn(), onLock: vi.fn(),
+      onOpenDashboard: vi.fn(), onOpenAdminWithJan: vi.fn(),
+    })));
+    flushSync(() => container.querySelector<HTMLButtonElement>('[aria-label="絞り込みと商品管理"]')!.click());
+    const toggle = container.querySelector<HTMLInputElement>('.pos-filters input[type=checkbox]')!;
+    flushSync(() => toggle.click());
+    expect(container.querySelectorAll('.pos-product')).toHaveLength(store.products.filter(p=>p.stock>0 && p.offlineQuota!==0).length);
+    expect(container.querySelectorAll('.pos-product:disabled')).toHaveLength(0);
+    click('絞り込みを解除');
+    expect(toggle.checked).toBe(false);
+    expect(container.querySelectorAll('.pos-product')).toHaveLength(store.products.length);
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});

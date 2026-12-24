@@ -44,6 +44,11 @@ import { findScannedProduct, isSupplierCode, normalizeJan } from '../utils/jan';
 import { findMatchingProductForSaleItem } from '../utils/db';
 import { unlockAudio } from '../utils/sound';
 
+function remainingStock(p: Product, count: number) {
+  const limit = p.offlineQuota !== undefined && p.offlineQuota >= 0 ? Math.min(p.stock, p.offlineQuota) : p.stock;
+  return Math.max(0, limit - count);
+}
+
 function productCategory(p: Product) {
   if (/チョコ|フィリング/.test(p.group)) return 'チョコ';
   if (/マンゴー|ベリー|ドライフルーツ/.test(p.group)) return 'ドライフルーツ';
@@ -173,6 +178,7 @@ export function RegisterView({
   const [editingCash, setEditingCash] = useState(false);
   const [receivedInput, setReceivedInput] = useState<string>('');
   const [tenderLog, setTenderLog] = useState<TenderLogStep[]>([]);
+  const [inStockOnly, setInStockOnly] = useState(false);
   const [filters, setFilters] = useState(false);
   const [category, setCategory] = useState('よく使う');
   const [mobileCart, setMobileCart] = useState(false);
@@ -185,9 +191,10 @@ export function RegisterView({
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [category, manualInput, selectedCompany, selectedGroup]);
+  }, [category, manualInput, selectedCompany, selectedGroup, inStockOnly]);
 
   function resetSearch() {
+    setInStockOnly(false);
     setCategory('すべて');
     setManualInput('');
     setSelectedCompany('すべて');
@@ -321,11 +328,18 @@ export function RegisterView({
     return Array.from(set);
   }, [store.products, selectedCompany]);
 
+  const cartQtyMap = useMemo(
+    () => new Map(store.cart.map((c) => [c.productId, c.quantity])),
+    [store.cart]
+  );
+
+
   const filteredProducts = useMemo(() => {
     const q = manualInput.normalize('NFKC').trim().toLowerCase();
     const qDigits = normalizeJan(manualInput);
     const source = !q && category === 'よく使う' ? topProducts : store.products;
     return source.filter((p) => {
+      if (inStockOnly && !remainingStock(p, cartQtyMap.get(p.id) ?? 0)) return false;
       if (!q && category !== 'よく使う' && category !== 'すべて' && productCategory(p) !== category)
         return false;
       if (selectedCompany !== 'すべて' && (p.company || 'その他') !== selectedCompany) return false;
@@ -340,12 +354,8 @@ export function RegisterView({
         (qDigits.length > 0 && (p.jan.includes(qDigits) || (p.productCode ?? '').includes(qDigits)))
       );
     });
-  }, [store.products, selectedCompany, selectedGroup, manualInput, category, topProducts]);
+  }, [store.products, selectedCompany, selectedGroup, manualInput, category, topProducts, inStockOnly, cartQtyMap]);
 
-  const cartQtyMap = useMemo(
-    () => new Map(store.cart.map((c) => [c.productId, c.quantity])),
-    [store.cart]
-  );
 
   const receivedAmount = Math.max(0, Number(receivedInput) || 0);
   const changeAmount = receivedAmount - store.totalAmount;
@@ -632,6 +642,11 @@ export function RegisterView({
             </div>
             {filters && !(scanning && largePreview) && (
               <div className="pos-filters">
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 font-bold text-emerald-900">
+                  <input type="checkbox" className="h-5 w-5 accent-emerald-800" checked={inStockOnly}
+                    onChange={e => { setInStockOnly(e.target.checked); if (e.target.checked && category === 'よく使う') setCategory('すべて'); }} />
+                  在庫ありのみ
+                </label>
                 <select
                   aria-label="仕入先"
                   value={selectedCompany}
@@ -662,10 +677,10 @@ export function RegisterView({
                 <button onClick={() => onOpenAdminWithJan(undefined, 'products')}>商品管理</button>
               </div>
             )}
-            {(manualInput || selectedCompany !== 'すべて' || selectedGroup !== 'すべて') && (
+            {(inStockOnly || manualInput || selectedCompany !== 'すべて' || selectedGroup !== 'すべて') && (
               <div className="pos-row spread">
                 {filteredProducts.length}件　
-                {[selectedCompany, selectedGroup].filter((x) => x !== 'すべて').join(' / ')}
+                {[selectedCompany, selectedGroup, inStockOnly ? '在庫ありのみ' : 'すべて'].filter((x) => x !== 'すべて').join(' / ')}
                 <button onClick={resetSearch}>絞り込みを解除</button>
               </div>
             )}
@@ -707,7 +722,7 @@ export function RegisterView({
               <div className="pos-products">
                 {filteredProducts.map((p) => {
                   const count = cartQtyMap.get(p.id) ?? 0;
-                  const left = Math.max(0, p.stock - count);
+                  const left = remainingStock(p, count);
                   return (
                     <article key={p.id} className={count ? 'chosen' : ''}>
                       <button
@@ -746,12 +761,9 @@ export function RegisterView({
               </div>
               {!filteredProducts.length && (
                 <div className="pos-empty">
-                  該当する商品がありません
-                  <button
-                    className="pos-button"
-                    onClick={() => onOpenAdminWithJan(undefined, 'products')}
-                  >
-                    商品を登録
+                  {inStockOnly ? '条件に合う在庫ありの商品はありません' : '該当する商品がありません'}
+                  <button className="pos-button" onClick={() => inStockOnly ? setInStockOnly(false) : onOpenAdminWithJan(undefined, 'products')}>
+                    {inStockOnly ? '在庫なしも表示' : '商品を登録'}
                   </button>
                 </div>
               )}
